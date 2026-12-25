@@ -1,6 +1,8 @@
 # Tomato Live
 
-[Live API](https://tomato-live-4xln.onrender.com/docs) | [Dispatch lab](https://tomato-live-4xln.onrender.com/demo) | [Health](https://tomato-live-4xln.onrender.com/health)
+[Verification report](VERIFICATION.md) | [Code walkthrough](WALKTHROUGH.md) | [Live API](https://tomato-live-4xln.onrender.com/docs) | [Dispatch lab](https://tomato-live-4xln.onrender.com/demo) | [Health](https://tomato-live-4xln.onrender.com/health)
+
+**Live result.** 300 orders delivered with 100 moving riders in 79.4 seconds on a warm free instance. The browser runner observed zero duplicate assignments and a peak load of two. See the verification report for methodology and limits.
 
 **Try it in a minute.** Open the dispatch lab, enter the evaluation webhook key from the brief and select **Track two orders**. The browser signs synthetic payments locally using Web Crypto. It tests idempotency, payment enforcement, a forged signature, a replay, duplicate acceptance, routing and authenticated SSE. The 300-order option drives real HTTP traffic. Only run it against your own evaluation instance.
 
