@@ -1,0 +1,442 @@
+import asyncio, os, json, time, threading, hmac, hashlib, jwt
+from contextlib import asynccontextmanager
+from typing import Literal, Annotated
+from fastapi import FastAPI, Depends, Header, Request, HTTPException
+from fastapi.security import HTTPBearer
+from fastapi.responses import JSONResponse, StreamingResponse, RedirectResponse
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as HTTPError
+from pydantic import BaseModel, Field, AliasChoices, ValidationError
+from store import db, one, transaction, worker, uid, locate, load, clear, distance
+from support import answer
+
+secret = os.environ["JWT_SECRET"]
+webhook = os.environ["WEBHOOK_SECRET"].encode()
+if len(secret) < 32 or not webhook:
+    raise RuntimeError("Configure secrets")
+
+
+@asynccontextmanager
+async def lifespan(app):
+    stop = threading.Event()
+    thread = threading.Thread(target=worker, args=(stop,), daemon=True)
+    thread.start()
+    yield
+    stop.set()
+    thread.join()
+
+
+app = FastAPI(title="Tomato Live", version="1.0", lifespan=lifespan)
+
+
+def check(ok, msg="Forbidden", code=403):
+    if not ok:
+        raise HTTPException(code, msg)
+
+
+@app.exception_handler(HTTPError)
+@app.exception_handler(RequestValidationError)
+@app.exception_handler(Exception)
+async def error(req, e):
+    code = getattr(
+        e, "status_code", 422 if isinstance(e, RequestValidationError) else 500
+    )
+    msg = getattr(e, "detail", "Invalid input" if code == 422 else "Internal error")
+    return JSONResponse({"error": {"code": code, "message": msg}}, status_code=code)
+
+
+def token(id, role):
+    return jwt.encode(
+        dict(sub=id, role=role, exp=int(time.time()) + 86400), secret, algorithm="HS256"
+    )
+
+
+windows = {}
+
+
+def limit(key, maximum):
+    minute = int(time.time() / 60)
+    if minute not in windows:
+        windows.clear()
+        windows[minute] = {}
+    entries = windows[minute]
+    entries[key] = entries.get(key, 0) + 1
+    check(entries[key] <= maximum, "Too many requests", 429)
+
+
+async def auth(credentials=Depends(HTTPBearer(auto_error=False))):
+    try:
+        user = jwt.decode(
+            credentials.credentials if credentials else "",
+            secret,
+            algorithms=["HS256"],
+            options={"require": ["exp", "role", "sub"]},
+        )
+        limit(user["sub"], 3000)
+        return user
+    except jwt.InvalidTokenError:
+        raise HTTPException(401, "Invalid bearer token")
+
+
+User = Annotated[dict, Depends(auth)]
+
+
+class Point(BaseModel):
+    lat: float = Field(ge=-90, le=90)
+    lng: float = Field(ge=-180, le=180)
+
+
+Count = Annotated[int, Field(ge=0, le=500)]
+
+
+class Seed(BaseModel):
+    riders: Count
+    restaurants: Count
+    customers: Count
+    near: Point
+    rider_capacity: int = Field(default=2, ge=1, le=10)
+
+
+@app.get("/", include_in_schema=False)
+async def root():
+    return RedirectResponse("/docs")
+
+
+@app.get("/health")
+async def health():
+    return {"ok": bool(one("select 1"))}
+
+
+@app.post("/api/eval/actors")
+async def seed(s: Seed, request: Request):
+    limit(("seed", request.client.host), 120)
+    check(os.getenv("ENABLE_EVAL", "").lower() in ("1", "true"), "Disabled", 404)
+    result = {}
+    with transaction():
+        for role in ("restaurant", "customer", "rider"):
+            rows = result[role + "s"] = []
+            for _ in range(getattr(s, role + "s")):
+                id = uid()
+                db.execute(
+                    "insert into actors values(?,?,?,?,0,?)",
+                    (id, role, s.near.lat, s.near.lng, s.rider_capacity),
+                )
+                row = dict(id=id, token=token(id, role))
+                if role == "rider":
+                    row.update(capacity=s.rider_capacity)
+                rows.append(row)
+    return result
+
+
+@app.post("/api/riders/{id}/location")
+async def ping(id: str, p: Point, u: User):
+    check(u["role"] == "rider" and u["sub"] == id)
+    with transaction():
+        locate(id, p.lat, p.lng, time.time())
+    return {"online": True}
+
+
+def actor(id):
+    return one("select * from actors where id=?", id)
+
+
+def order(id, u):
+    o = one("select * from orders where id=?", id)
+    check(o, "Order not found", 404)
+    check(u["role"] == "admin" or u["sub"] == o[u["role"] + "_id"])
+    return o
+
+
+def snapshot(o):
+    data = {
+        k: o[k]
+        for k in ("id", "total", "status", "restaurant_id", "customer_id", "rider_id")
+    }
+    data.update(paid=bool(o["paid"]), location=None, eta_seconds=None)
+    if o["status"] == "DELIVERED":
+        data["eta_seconds"] = 0
+    if o["rider_id"] and o["status"] in ("READY", "PICKED_UP"):
+        r = actor(o["rider_id"])
+        if time.time() - r["seen"] < 60:
+            shop = actor(o["restaurant_id"])
+            km = (
+                distance(r, shop) + distance(shop, o)
+                if o["status"] == "READY"
+                else distance(r, o)
+            )
+            data.update(
+                location={k: r[k] for k in ("lat", "lng", "seen")},
+                eta_seconds=round(216 * km) + (120 if o["status"] == "READY" else 0),
+            )
+    return data
+
+
+Money = Annotated[float, Field(gt=0, le=1e9, allow_inf_nan=False)]
+
+
+class Item(BaseModel):
+    name: str = "item"
+    quantity: int = Field(
+        1, ge=1, le=1000, validation_alias=AliasChoices("quantity", "qty")
+    )
+    price: Money = Field(validation_alias=AliasChoices("price", "unit_price"))
+
+
+class Create(BaseModel):
+    restaurant_id: str
+    total: Money | None = None
+    items: list[Item] = Field(default_factory=list, max_length=100)
+    delivery_location: Point | None = Field(
+        None,
+        validation_alias=AliasChoices(
+            "delivery_location", "dropoff", "delivery_address"
+        ),
+    )
+
+
+@app.post("/api/orders", status_code=201)
+async def create(
+    b: Create,
+    u: User,
+    key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=200)],
+):
+    check(u["role"] == "customer")
+    shop = actor(b.restaurant_id)
+    check(shop and shop["role"] == "restaurant", "Unknown restaurant", 404)
+    total = round(sum(i.quantity * i.price for i in b.items), 2) if b.items else b.total
+    check(
+        total and total <= 1e9 and (b.total is None or b.total == total),
+        "Provide a positive matching total",
+        422,
+    )
+    p = b.delivery_location or Point(**dict(actor(u["sub"])))
+    fingerprint = hashlib.sha256(b.model_dump_json().encode()).hexdigest()
+    with transaction():
+        prev = one("select * from orders where customer_id=? and key=?", u["sub"], key)
+        if prev:
+            check(
+                prev["fingerprint"] == fingerprint,
+                "Key reused with different order",
+                409,
+            )
+            return snapshot(prev)
+        id = uid()
+        now = time.time()
+        db.execute(
+            "insert into orders values(?,?,?,?,'PLACED',0,NULL,?,?,?,?,?,?)",
+            (
+                id,
+                u["sub"],
+                b.restaurant_id,
+                total,
+                p.lat,
+                p.lng,
+                now,
+                now,
+                key,
+                fingerprint,
+            ),
+        )
+    return snapshot(order(id, u))
+
+
+@app.get("/api/orders/{id}")
+async def get(id: str, u: User):
+    return snapshot(order(id, u))
+
+
+class Payment(BaseModel):
+    order_id: str
+    amount: Money
+
+
+class Event(BaseModel):
+    id: str = Field(min_length=1)
+    type: Literal["payment.succeeded"]
+    data: Payment
+
+
+@app.post(
+    "/api/payments/webhook",
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": {
+                        "example": {
+                            "id": "evt1",
+                            "type": "payment.succeeded",
+                            "data": {"order_id": "...", "amount": 100},
+                        }
+                    }
+                }
+            },
+        }
+    },
+)
+async def pay(req: Request, x_signature: str = Header("")):
+    raw = await req.body()
+    import re
+
+    m = re.fullmatch(r"t=([0-9]{1,12}),v1=([a-fA-F0-9]{64})", x_signature)
+    check(
+        m
+        and abs(time.time() - int(m[1])) <= 300
+        and hmac.compare_digest(
+            m[2].lower(),
+            hmac.digest(webhook, m[1].encode() + b"." + raw, "sha256").hex(),
+        ),
+        "Invalid signature",
+        401,
+    )
+    try:
+        e = Event.model_validate_json(raw)
+    except ValidationError:
+        raise HTTPException(422, "Invalid event")
+    with transaction():
+        o = one("select * from orders where id=?", e.data.order_id)
+        check(o, "Unknown order", 404)
+        check(
+            o["status"] == "PLACED"
+            and not o["paid"]
+            and not one("select 1 from payments where id=?", e.id),
+            "Duplicate or closed",
+            409,
+        )
+        check(o["total"] == e.data.amount, "Amount mismatch", 422)
+        db.execute("insert into payments values(?,?)", (e.id, o["id"]))
+        db.execute(
+            "update orders set paid=1,changed=? where id=?", (time.time(), o["id"])
+        )
+    return {"paid": True}
+
+
+class Change(BaseModel):
+    status: Literal["ACCEPTED", "READY", "PICKED_UP", "DELIVERED", "CANCELLED"]
+
+
+@app.post("/api/orders/{id}/status")
+async def change(id: str, b: Change, u: User):
+    with transaction():
+        o = order(id, u)
+        old, new = o["status"], b.status
+        if new == "CANCELLED":
+            check(
+                u["role"] in ("restaurant", "admin")
+                or (u["role"] == "customer" and old == "PLACED")
+            )
+            check(old in ("PLACED", "ACCEPTED", "READY"), "Cannot cancel", 409)
+            clear(id)
+        else:
+            check(
+                dict(
+                    PLACED="ACCEPTED",
+                    ACCEPTED="READY",
+                    READY="PICKED_UP",
+                    PICKED_UP="DELIVERED",
+                ).get(old)
+                == new
+                and o["paid"],
+                "Illegal transition or unpaid",
+                409,
+            )
+            delivery = new in ("PICKED_UP", "DELIVERED")
+            check(u["role"] in ("admin", "rider" if delivery else "restaurant"))
+            check(not delivery or o["rider_id"], "No rider", 409)
+            if new == "READY":
+                db.execute("insert into jobs values(?,?)", (id, time.time()))
+        db.execute(
+            "update orders set status=?,changed=? where id=?", (new, time.time(), id)
+        )
+    return snapshot(order(id, u))
+
+
+@app.get("/api/riders/{id}/offers")
+async def offers(id: str, u: User):
+    check(u["role"] == "rider" and id == u["sub"])
+    return {
+        "offers": [
+            dict(r)
+            for r in db.execute(
+                "select offer_id,order_id from offers where rider_id=? and expires>?",
+                (id, time.time()),
+            )
+        ]
+    }
+
+
+@app.post("/api/riders/{id}/offers/{offerId}/accept")
+async def accept(id: str, offerId: str, u: User):
+    check(u["role"] == "rider" and id == u["sub"])
+    with transaction():
+        now = time.time()
+        f = one(
+            "select * from offers where offer_id=? and rider_id=? and expires>?",
+            offerId,
+            id,
+            now,
+        )
+        r = actor(id)
+        check(
+            f and r["seen"] > now - 60 and load(db, id) < r["capacity"],
+            "Expired, offline or full",
+            409,
+        )
+        oid = f["order_id"]
+        check(
+            db.execute(
+                "update orders set rider_id=?,changed=? where id=? and rider_id is null and status='READY'",
+                (id, now, oid),
+            ).rowcount,
+            "Already assigned",
+            409,
+        )
+        clear(oid)
+    return snapshot(order(oid, u))
+
+
+@app.get(
+    "/api/orders/{id}/track",
+    response_class=StreamingResponse,
+    responses={200: {"content": {"text/event-stream": {}}}},
+)
+async def track(id: str, u: User):
+    order(id, u)
+
+    async def events():
+        last = None
+        sent = 0
+        while time.time() < u["exp"]:
+            data = snapshot(order(id, u))
+            if data != last:
+                yield "data: " + json.dumps(data) + "\n\n"
+                last = data
+                sent = time.time()
+            elif time.time() - sent > 15:
+                yield ": heartbeat\n\n"
+                sent = time.time()
+            if data["status"] in ("DELIVERED", "CANCELLED"):
+                break
+            await asyncio.sleep(0.4)
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+class Ask(BaseModel):
+    order_id: str
+    question: str = Field(
+        min_length=1,
+        max_length=500,
+        validation_alias=AliasChoices("question", "message"),
+    )
+
+
+@app.post("/api/support/ask")
+async def ask(b: Ask, u: User):
+    check(u["role"] in ("customer", "admin"))
+    return answer(b.question, lambda: order(b.order_id, u), snapshot)

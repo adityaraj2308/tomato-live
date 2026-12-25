@@ -1,0 +1,9 @@
+test_offline_support_tracking (test_api.API.test_offline_support_tracking) ... ok
+test_payment_roles_and_keys (test_api.API.test_payment_roles_and_keys) ... ok
+test_race (test_api.API.test_race) ... ok
+test_timeout (test_api.API.test_timeout) ... ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 1.667s
+
+OK

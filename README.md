@@ -1,0 +1,47 @@
+# Tomato Live
+
+A single-city delivery API with an asynchronous dispatch queue, signed mock payments and authenticated live tracking. Interactive API at [/docs](http://localhost:8000/docs). The root redirects there. See [architecture](ARCHITECTURE.md) for invariants and trade-offs.
+
+## Run locally
+
+Use Python 3.11 with SQLite R*Tree. In PowerShell, run these commands from the project directory.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+$env:JWT_SECRET = python -c "import secrets; print(secrets.token_hex(32))"
+$env:WEBHOOK_SECRET = python -c "import secrets; print(secrets.token_hex(32))"
+$env:ENABLE_EVAL = "true"
+python -m uvicorn main:app --port 8000
+```
+
+Environment variables are read directly. See [.env.example](.env.example). For Docker, fill a private .env and run `docker build -t tomato .` then `docker run --env-file .env -p 8000:8000 tomato`. Use a mounted writable volume and DB_PATH inside it for persistent deployments.
+
+## Exercise the contract
+
+1. POST /api/eval/actors with `{"riders":2,"restaurants":1,"customers":1,"near":{"lat":19,"lng":73},"rider_capacity":2}`. This unauthenticated test hook is disabled unless ENABLE_EVAL=true. Use only synthetic data. Use each returned JWT as `Authorization: Bearer TOKEN`. Tokens last 24 hours. Admin tokens are operator-only, minted locally with `python -c "from main import token; print(token('ops','admin'))"` using the server environment.
+2. Each rider sends POST /api/riders/{id}/location with `{"lat":19.001,"lng":73}` every five seconds. The first ping activates the rider.
+3. As customer POST /api/orders with Idempotency-Key (any unique nonempty string) and `{"restaurant_id":"SHOP_ID","items":[{"name":"Dosa","quantity":2,"price":75}],"delivery_location":{"lat":19.02,"lng":73}}`. A positive total can replace items. Dropoff defaults to customer coordinates. Reusing a key returns the current order or 409 for a changed payload. Prices are mock inputs.
+4. POST /api/payments/webhook with `{"id":"evt1","type":"payment.succeeded","data":{"order_id":"ORDER_ID","amount":150}}`. Sign the exact bytes as shown in [simulate.py](simulate.py). Send X-Signature with t=unix_seconds,v1=hex HMAC-SHA256 of timestamp, dot and raw body. Five-minute tolerance. Replays return 409 without side effects. Payment unlocks restaurant acceptance.
+5. Restaurant sends POST /api/orders/{id}/status with `{"status":"ACCEPTED"}`, then READY. Rider polls GET /api/riders/{id}/offers and POSTs /api/riders/{id}/offers/{offerId}/accept without a body. Only the assigned rider or admin advances to PICKED_UP then DELIVERED. Customers may cancel PLACED orders. Restaurants and admins may cancel before pickup using CANCELLED. No real money or refunds.
+6. Read GET /api/orders/{id}. For SSE use `curl -N -H "Authorization: Bearer TOKEN" https://HOST/api/orders/ORDER_ID/track`. Each data frame is a full order snapshot. Use fetch streaming for browser bearer headers. A null ETA means insufficient fresh data. Reconnect for the latest snapshot.
+7. Customer or admin sends POST /api/support/ask with `{"order_id":"ORDER_ID","question":"Why is it late?"}`. A small local naive Bayes model distinguishes tracking and delay questions. Python tools fetch authorized facts and classify the current stage for ops. Responses are templated. There is no hosted LLM or inference of traffic conditions.
+
+Errors use `{"error":{"code":409,"message":"..."}}`. Per-minute limits are 3,000 authenticated calls per subject and 120 seed calls per client host per process.
+
+## Verification and status
+
+- `python -m unittest -v` runs [integration tests](tests.log) covering competing requests, authorization, stale GPS, payment rejection, expiry, cancellation, ETA and terminal SSE.
+- `python benchmark.py` runs [300 orders](benchmark.log) through in-process ASGI with a real worker and isolated database. Includes pickup, five-second moving GPS updates and delivery. No network latency is included.
+- `python simulate.py` runs 200 orders against a fresh running instance with 100 riders. Set BASE_URL and WEBHOOK_SECRET in the simulator shell. Optional first argument overrides order count. Use a clean instance so unrelated riders cannot take offers.
+- Core API implemented. Bonus rate limiting implemented. Capacity supports concurrent deliveries, without route optimization or surge scoring. No separate frontend. Local benchmark does not establish production throughput.
+
+## Free demo deployment
+
+Use render.yaml as a Render Blueprint with this public repository. Enter the evaluation WEBHOOK_SECRET from the brief when prompted. JWT_SECRET is generated automatically. Verify /health and /docs and run the simulator. Free Render local storage resets on sleep or restart. Seed fresh actors for each session. This configuration is for evaluation only. Never use the shared test secret or public actor factory for real customers.
+
+## AI usage log
+
+Codex generated the FastAPI implementation, queue and spatial queries, classifier, simulator, tests, deployment files and documentation from the supplied problem statement. Local test runs informed fixes to SQLite thread handling and the isolated benchmark transport. The runtime intent model is trained from the short examples in support.py.
+
