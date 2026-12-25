@@ -1,5 +1,9 @@
 # Tomato Live
 
+[Live API](https://tomato-live-4xln.onrender.com/docs) | [Dispatch lab](https://tomato-live-4xln.onrender.com/demo) | [Health](https://tomato-live-4xln.onrender.com/health)
+
+**Try it in a minute.** Open the dispatch lab, enter the evaluation webhook key from the brief and select **Track two orders**. The browser signs synthetic payments locally using Web Crypto. It tests idempotency, payment enforcement, a forged signature, a replay, duplicate acceptance, routing and authenticated SSE. The 300-order option drives real HTTP traffic. Only run it against your own evaluation instance.
+
 A single-city delivery API with an asynchronous dispatch queue, signed mock payments and authenticated live tracking. Interactive API at [/docs](http://localhost:8000/docs). The root redirects there. See [architecture](ARCHITECTURE.md) for invariants and trade-offs.
 
 ## Run locally
@@ -35,7 +39,9 @@ Errors use `{"error":{"code":409,"message":"..."}}`. Per-minute limits are 3,000
 - `python -m unittest -v` runs [integration tests](tests.log) covering competing requests, authorization, stale GPS, payment rejection, expiry, cancellation, ETA and terminal SSE.
 - `python benchmark.py` runs [300 orders](benchmark.log) through in-process ASGI with a real worker and isolated database. Includes pickup, five-second moving GPS updates and delivery. No network latency is included.
 - `python simulate.py` runs 200 orders against a fresh running instance with 100 riders. Set BASE_URL and WEBHOOK_SECRET in the simulator shell. Optional first argument overrides order count. Use a clean instance so unrelated riders cannot take offers.
-- Core API implemented. Bonus rate limiting implemented. Capacity supports concurrent deliveries, without route optimization or surge scoring. No separate frontend. Local benchmark does not establish production throughput.
+- GET /api/riders/{id}/route gives the authenticated rider a stop list with cumulative ETAs and estimated distance savings for two deliveries. Recommendations do not override the order state machine.
+- GET /api/admin/dispatch shows queue pressure, dispatch radius, online riders, open offers and stage counts. Five unoffered jobs expand the search from RADIUS_KM (5) to SURGE_RADIUS_KM (8). This single-city heuristic retains nearest-first selection.
+- Tests include a capacity reduction between offer and acceptance, route privacy, queue pressure, bounded stream cleanup and rate limiting. Local results do not predict network throughput.
 
 ## Free demo deployment
 
@@ -45,3 +51,5 @@ Use render.yaml as a Render Blueprint with this public repository. Enter the eva
 
 Codex generated the FastAPI implementation, queue and spatial queries, classifier, simulator, tests, deployment files and documentation from the supplied problem statement. Local test runs informed fixes to SQLite thread handling and the isolated benchmark transport. The runtime intent model is trained from the short examples in support.py.
 
+
+Codex also implemented the route planner, surge policy, event-driven tracking, operational evidence tools, browser lab and expanded tests.

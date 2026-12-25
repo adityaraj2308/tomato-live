@@ -1,3 +1,8 @@
+from routing import active, route
+from stream import frames, notify
+from store import pressure
+from support import classify_delay
+from fastapi.responses import FileResponse
 import asyncio, os, json, time, threading, hmac, hashlib, jwt
 from contextlib import asynccontextmanager
 from typing import Literal, Annotated
@@ -20,13 +25,19 @@ if len(secret) < 32 or not webhook:
 async def lifespan(app):
     stop = threading.Event()
     thread = threading.Thread(target=worker, args=(stop,), daemon=True)
+    app.state.worker = thread
     thread.start()
     yield
     stop.set()
     thread.join()
 
 
-app = FastAPI(title="Tomato Live", version="1.0", lifespan=lifespan)
+app = FastAPI(
+    title="Tomato Live",
+    version="2.0",
+    description="Live order dispatch  |  [Run the interactive delivery demo](/demo)  |  [Walkthrough](https://github.com/adityaraj2308/tomato-live#readme)",
+    lifespan=lifespan,
+)
 
 
 def check(ok, msg="Forbidden", code=403):
@@ -102,14 +113,58 @@ async def root():
     return RedirectResponse("/docs")
 
 
+@app.get("/demo", include_in_schema=False)
+async def demo():
+    check(os.getenv("ENABLE_EVAL", "").lower() in ("1", "true"), "Disabled", 404)
+    return FileResponse(
+        "demo.html", headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"}
+    )
+
+
+def publish(oid, rid=None):
+    notify(oid)
+    if rid:
+        for row in active(db, rid):
+            if row["id"] != oid:
+                notify(row["id"])
+
+
+@app.get("/api/riders/{id}/route", tags=["Dispatch"])
+async def itinerary(id: str, u: User):
+    """Ordered pickup and delivery stops for this rider, with cumulative ETAs."""
+    check(u["role"] == "rider" and u["sub"] == id)
+    r = actor(id)
+    check(r and r["seen"] > time.time() - 60, "Refresh rider location", 409)
+    return route(db, r)
+
+
+@app.get("/api/admin/dispatch", tags=["Operations"])
+async def ops(u: User):
+    check(u["role"] == "admin")
+    now = time.time()
+    counts = {}
+    for row in db.execute(
+        "select * from orders where status in ('PLACED','ACCEPTED','READY','PICKED_UP')"
+    ):
+        reason, _ = classify_delay(row, snapshot(row))
+        counts[reason] = counts.get(reason, 0) + 1
+    return dict(
+        **pressure(db, now),
+        online=one("select count(*) from actors where seen>?", now - 60)[0],
+        open_offers=one("select count(*) from offers where expires>?", now)[0],
+        stage_counts=counts
+    )
+
+
 @app.get("/health")
 async def health():
-    return {"ok": bool(one("select 1"))}
+    check(app.state.worker.is_alive(), "Worker unavailable", 503)
+    return {"ok": bool(one("select 1")), "unix": int(time.time())}
 
 
 @app.post("/api/eval/actors")
 async def seed(s: Seed, request: Request):
-    limit(("seed", request.client.host), 120)
+    limit(("seed", request.client.host if request.client else "local"), 120)
     check(os.getenv("ENABLE_EVAL", "").lower() in ("1", "true"), "Disabled", 404)
     result = {}
     with transaction():
@@ -131,8 +186,10 @@ async def seed(s: Seed, request: Request):
 @app.post("/api/riders/{id}/location")
 async def ping(id: str, p: Point, u: User):
     check(u["role"] == "rider" and u["sub"] == id)
+    check(actor(id), "Expired actor", 401)
     with transaction():
         locate(id, p.lat, p.lng, time.time())
+    publish(None, id)
     return {"online": True}
 
 
@@ -158,15 +215,16 @@ def snapshot(o):
     if o["rider_id"] and o["status"] in ("READY", "PICKED_UP"):
         r = actor(o["rider_id"])
         if time.time() - r["seen"] < 60:
-            shop = actor(o["restaurant_id"])
-            km = (
-                distance(r, shop) + distance(shop, o)
-                if o["status"] == "READY"
-                else distance(r, o)
+            journey = route(db, r)
+            stop = next(
+                s
+                for s in journey["stops"]
+                if s["kind"] == "dropoff" and s["order_id"] == o["id"]
             )
             data.update(
                 location={k: r[k] for k in ("lat", "lng", "seen")},
-                eta_seconds=round(216 * km) + (120 if o["status"] == "READY" else 0),
+                eta_seconds=stop["eta_seconds"],
+                batched=journey["batched"],
             )
     return data
 
@@ -201,6 +259,8 @@ async def create(
     key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=200)],
 ):
     check(u["role"] == "customer")
+    check(actor(u["sub"]), "Expired actor", 401)
+    check(key.strip(), "Empty key", 422)
     shop = actor(b.restaurant_id)
     check(shop and shop["role"] == "restaurant", "Unknown restaurant", 404)
     total = round(sum(i.quantity * i.price for i in b.items), 2) if b.items else b.total
@@ -309,6 +369,7 @@ async def pay(req: Request, x_signature: str = Header("")):
         db.execute(
             "update orders set paid=1,changed=? where id=?", (time.time(), o["id"])
         )
+    notify(o["id"])
     return {"paid": True}
 
 
@@ -349,6 +410,7 @@ async def change(id: str, b: Change, u: User):
         db.execute(
             "update orders set status=?,changed=? where id=?", (new, time.time(), id)
         )
+    publish(id, o["rider_id"])
     return snapshot(order(id, u))
 
 
@@ -393,6 +455,7 @@ async def accept(id: str, offerId: str, u: User):
             409,
         )
         clear(oid)
+    publish(oid, id)
     return snapshot(order(oid, u))
 
 
@@ -404,24 +467,8 @@ async def accept(id: str, offerId: str, u: User):
 async def track(id: str, u: User):
     order(id, u)
 
-    async def events():
-        last = None
-        sent = 0
-        while time.time() < u["exp"]:
-            data = snapshot(order(id, u))
-            if data != last:
-                yield "data: " + json.dumps(data) + "\n\n"
-                last = data
-                sent = time.time()
-            elif time.time() - sent > 15:
-                yield ": heartbeat\n\n"
-                sent = time.time()
-            if data["status"] in ("DELIVERED", "CANCELLED"):
-                break
-            await asyncio.sleep(0.4)
-
     return StreamingResponse(
-        events(),
+        frames(id, u["exp"], lambda: snapshot(order(id, u))),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -439,4 +486,16 @@ class Ask(BaseModel):
 @app.post("/api/support/ask")
 async def ask(b: Ask, u: User):
     check(u["role"] in ("customer", "admin"))
-    return answer(b.question, lambda: order(b.order_id, u), snapshot)
+
+    def dispatch_facts(oid):
+        offer = one(
+            "select expires from offers where order_id=? and expires>?",
+            oid,
+            time.time(),
+        )
+        return dict(
+            offer_pending=bool(offer),
+            attempts=one("select count(*) from attempts where order_id=?", oid)[0],
+        )
+
+    return answer(b.question, lambda: order(b.order_id, u), snapshot, dispatch_facts)

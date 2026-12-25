@@ -169,3 +169,97 @@ class API(unittest.TestCase):
             '"CANCELLED"'
             in self.c.get("/api/orders/" + id + "/track", headers=headers(self.b)).text
         )
+
+    def test_route_batch_and_privacy(self):
+        db.execute("update actors set capacity=2 where id=?", (self.r["id"],))
+        ids = {self.ready(str(i)) for i in range(2)}
+        for _ in range(2):
+            assert self.accept(self.r, self.offer(self.r)) == 200
+        url = "/api/riders/" + self.r["id"] + "/route"
+        assert self.c.get(url, headers=headers(self.s)).status_code == 403
+        route = self.c.get(url, headers=headers(self.r)).json()
+        assert route["batched"]
+        assert [s["kind"] for s in route["stops"]] == [
+            "pickup",
+            "pickup",
+            "dropoff",
+            "dropoff",
+        ]
+        assert {s["order_id"] for s in route["stops"]} == ids
+        assert self.status(ids.pop(), "CANCELLED") == 200
+        assert len(self.c.get(url, headers=headers(self.r)).json()["stops"]) == 2
+
+    def test_surge_and_admin(self):
+        self.ping(self.r, 12.06)
+        self.ping(self.s, 12.09)
+        url = "/api/admin/dispatch"
+        admin = {"token": token("ops", "admin")}
+        assert self.c.get(url, headers=headers(self.r)).status_code == 403
+        ids = [self.ready(str(i)) for i in range(4)]
+        time.sleep(0.2)
+        assert not self.c.get(url, headers=headers(admin)).json()["surge"]
+        ids.append(self.ready("surge"))
+        f = self.offer(self.r)
+        assert f["order_id"] in ids
+        assert self.accept(self.r, f) == 200
+        for oid in ids:
+            assert self.status(oid, "CANCELLED") == 200
+
+    def test_support_dispatch_evidence(self):
+        oid = self.ready("evidence")
+        self.offer(self.r)
+        result = self.c.post(
+            "/api/support/ask",
+            headers=headers(self.b),
+            json=dict(order_id=oid, question="why is it late?"),
+        ).json()
+        assert result["evidence"]["offer_pending"]
+        assert result["delay_reason"] == "DISPATCH"
+        assert result["tool_calls"][-1] == "dispatch_facts"
+
+    def test_competing_offers_at_capacity(self):
+        db.execute("update actors set capacity=2 where id=?", (self.r["id"],))
+        ids = [self.ready(str(i)) for i in range(2)]
+        for _ in range(50):
+            offers = self.c.get(
+                "/api/riders/" + self.r["id"] + "/offers", headers=headers(self.r)
+            ).json()["offers"]
+            if len(offers) == 2:
+                break
+            time.sleep(0.03)
+        assert len(offers) == 2
+        db.execute("update actors set capacity=1 where id=?", (self.r["id"],))
+        with ThreadPoolExecutor(2) as pool:
+            assert sorted(pool.map(lambda f: self.accept(self.r, f), offers)) == [
+                200,
+                409,
+            ]
+        for oid in ids:
+            self.status(oid, "CANCELLED")
+
+    def test_stream_push_and_cleanup(self):
+        from stream import frames, notify, listeners
+
+        async def run():
+            data = {"status": "READY", "location": None}
+            stream = frames("sample", time.time() + 60, lambda: dict(data))
+            assert "READY" in await anext(stream)
+            data.update(status="PICKED_UP")
+            notify("sample")
+            assert "PICKED_UP" in await asyncio.wait_for(anext(stream), 0.2)
+            await stream.aclose()
+            assert "sample" not in listeners
+
+        asyncio.run(run())
+
+    def test_validation_and_rate_limit(self):
+        import main
+
+        assert self.c.get("/api/orders/x").status_code == 401
+        url = "/api/riders/" + self.r["id"] + "/location"
+        res = self.c.post(url, headers=headers(self.r), json={"lat": 91, "lng": 1})
+        assert res.json()["error"]["code"] == 422
+        minute = int(time.time() / 60)
+        main.windows[minute] = {self.r["id"]: 3000}
+        assert self.c.post(url, headers=headers(self.r), json=point).status_code == 429
+        main.windows.clear()

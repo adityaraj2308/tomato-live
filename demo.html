@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tomato Live · Dispatch lab</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f7f6f2;color:#172a26;font:16px/1.5 system-ui}
+main{width:min(100% - 36px,1030px);margin:auto}header,nav,.row{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+header{padding:24px 0;border-bottom:1px solid #cdd5cd}strong{font-size:21px;letter-spacing:-1px}
+i{display:inline-block;background:#e64429;width:18px;height:18px;border-radius:50%;margin-right:8px}
+a{color:inherit;font-weight:600;font-size:14px}h1{font-size:clamp(36px,6vw,64px);letter-spacing:-.065em;line-height:1.1;margin:38px 0 12px}
+p{color:#50635d;margin:8px 0 22px}section{background:white;border:1px solid #d9e0da;border-radius:20px;padding:24px;margin-bottom:18px}
+button,input{font:inherit;padding:12px 16px;border:1px solid #ccd5cf;border-radius:10px}input{flex:1;min-width:180px}
+button{cursor:pointer;font-weight:650;background:#173d34;color:white;border:none}button:first-of-type{background:#c4381f}
+button:disabled{opacity:.55;cursor:progress}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:28px 0 0}
+b{font-size:34px;display:block;font-variant-numeric:tabular-nums}small,label{font-size:13px;font-weight:600;color:#566862}
+progress{width:100%;accent-color:#11856a;height:14px}#feed{height:230px;overflow:auto;font:14px/1.8 monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+#feed div{border-bottom:1px solid #eee;padding:6px 0}h2{font-size:19px;letter-spacing:-.5px}#status{color:#12614e;font-weight:600}
+@media(max-width:680px){.stats{grid-template-columns:1fr 1fr}button,input{width:100%}section{padding:18px}}
+</style>
+<main><header><strong><i></i>Tomato Live</strong><nav><a href="/docs">API docs</a><a href="https://github.com/adityaraj2308/tomato-live">Source ↗</a></nav></header>
+<h1>Dispatch lab</h1>
+<p>Follow two deliveries on one route or test 300 orders with 100 moving riders. Every request goes to this server.</p>
+<section><label for="secret">Evaluation webhook key · used only in this tab to sign mock payments</label>
+<div class="row" style="margin-top:10px"><input type="password" autocomplete="off" placeholder="Test key from the brief" id="secret"><button id="pair">Track two orders</button><button id="load">Run 300 orders</button></div>
+<div class="stats"><div><small>Delivered</small><b id="done">0</b></div><div><small>Assigned</small><b id="count">0</b></div><div><small>Peak rider load</small><b id="peak">0</b></div><div><small>Elapsed</small><b id="clock">0s</b></div></div>
+<progress value="0" max="2" id="bar"></progress></section>
+<section><div class="row"><h2>Live activity</h2><span id="status" role="status">Ready</span></div><div id="feed" aria-live="polite">Choose a run to create synthetic actors and orders. Keep this tab open until delivery.</div></section>
+<p>Use a test key only. A run creates real evaluation records. Load results include network time and depend on the browser and hosting plan.</p></main>
+<script>
+const el=id=>document.getElementById(id),wait=ms=>new Promise(r=>setTimeout(r,ms)),bytes=s=>new TextEncoder().encode(s)
+function log(s){
+ const line=document.createElement('div')
+ line.textContent=el('clock').textContent+'  '+s
+ el('feed').prepend(line)
+}
+async function run(n){
+ if(!el('secret').value)return el('secret').focus()
+ const small=n===2, start=performance.now(), controller=new AbortController(), signal=controller.signal
+ const timer=setInterval(()=>el('clock').textContent=((performance.now()-start)/1000).toFixed(1)+'s',100)
+ const kill=setTimeout(()=>controller.abort(),180000)
+ el('pair').disabled=el('load').disabled=true
+ el('feed').textContent=''
+ el('bar').max=n
+ el('bar').value=0
+ for(const id of ['done','peak','count'])el(id).textContent='0'
+ el('status').textContent='Running'
+ const seen=new Set(),delivered=new Set()
+ let events=0,locations=new Set(),tracked,peak=0,routeSeen=false
+ async function api(path,actor,body,headers={},expected){
+  if(actor)headers.Authorization='Bearer '+actor.token
+  if(body)headers['Content-Type']='application/json'
+  const res=await fetch('/api/'+path,{signal,method:body?'POST':'GET',headers,body:body&&JSON.stringify(body)})
+  if(expected){if(res.status!==expected)throw Error(path+' expected '+expected+', got '+res.status);return}
+  if(!res.ok)throw Error(path+' returned '+res.status)
+  return res.json()
+ }
+ try{
+ const key=await crypto.subtle.importKey('raw',bytes(el('secret').value),{name:'HMAC',hash:'SHA-256'},false,['sign'])
+ const health=await (await fetch("/health",{cache:"no-store"})).json()
+ const offset=health.unix*1000-Date.now()
+ const near={lat:25+Math.random()*3,lng:74+Math.random()*3}
+ const {riders,restaurants:[shop],customers:[buyer]}=await api('eval/actors',null,{riders:small?1:100,restaurants:1,customers:1,near,rider_capacity:2})
+ log(riders.length+' riders registered with capacity 2')
+ const status=(id,a,status)=>api('orders/'+id+'/status',a,{status})
+ async function watch(id){
+  const res=await fetch('/api/orders/'+id+'/track',{signal,headers:{Authorization:'Bearer '+buyer.token}})
+  if(!res.ok)throw Error('Tracking failed')
+  const reader=res.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buf=''
+  for(;;){
+   const {done,value}=await reader.read()
+   if(done)break
+   buf+=value
+   let parts=buf.split('\n\n');buf=parts.pop()
+   for(const part of parts)if(part.startsWith('data:')){
+    let o=JSON.parse(part.slice(5));events++
+    if(o.location)locations.add(o.location.lat)
+    log('SSE · '+o.status+(o.location?' · '+o.location.lat.toFixed(5)+'° · ETA '+o.eta_seconds+'s':''))
+   }
+  }
+ }
+ async function create(i){
+  const body={restaurant_id:shop.id,total:150,delivery_location:{...near,lat:near.lat+.01+i%2*.005}}
+  const h={'Idempotency-Key':crypto.randomUUID()}
+  const {id}=await api('orders',buyer,body,h)
+  if(small&&i===0){
+   if((await api('orders',buyer,body,h)).id!==id)throw Error('Duplicate creation')
+   await api('orders/'+id+'/status',shop,{status:'ACCEPTED'},{},409)
+   tracked=watch(id);tracked.catch(()=>{})
+   log('Idempotency and unpaid transition checks passed')
+  }
+  const event={id:crypto.randomUUID(),type:'payment.succeeded',data:{order_id:id,amount:150}}
+  const t=Math.floor((Date.now()+offset)/1000)
+  const sig=Array.from(new Uint8Array(await crypto.subtle.sign('HMAC',key,bytes(t+'.'+JSON.stringify(event)))),x=>x.toString(16).padStart(2,'0')).join('')
+  const signed={'X-Signature':'t='+t+',v1='+sig}
+  if(small&&i===0)await api('payments/webhook',null,event,{'X-Signature':'t='+t+',v1='+'0'.repeat(64)},401)
+  await api('payments/webhook',null,event,signed)
+  if(small&&i===0){
+   await api('payments/webhook',null,event,signed,409)
+   log('Forged signature and replay rejected')
+  }
+  await status(id,shop,'ACCEPTED');await status(id,shop,'READY')
+  if(small&&i===0)log((await api('support/ask',buyer,{order_id:id,question:'Why is it late?'})).answer)
+  return id
+ }
+ let next=0,ready=false
+ async function producer(){while(next<n){let i=next++;await create(i);if((i+1)%50===0)log('Order '+(i+1)+' reached READY')}}
+ async function ride(r,i){
+  const path='riders/'+r.id+'/', held=new Set()
+  let last=0,step=0
+  while(delivered.size<n&&!signal.aborted){
+   if(performance.now()-last>5000||!last){
+    await api(path+'location',r,{...near,lat:near.lat-.001-i*.0001+Math.sin(step++)*.0002})
+    last=performance.now()
+   }
+   if(!small||ready){
+    for(const f of (await api(path+'offers',r)).offers){
+     const accept=path+'offers/'+f.offer_id+'/accept'
+     const o=await api(accept,r,{})
+     if(o.rider_id!==r.id||seen.has(o.id))throw Error('Assignment conflict')
+     seen.add(o.id);held.add(o.id);peak=Math.max(peak,held.size)
+     if(peak>r.capacity)throw Error('Capacity exceeded')
+     el('count').textContent=seen.size;el('peak').textContent=peak
+     if(small)await api(accept,r,{}, {},409)
+    }
+   }
+   if(held.size&&(!small||held.size===2)){
+    if(small){
+     const trip=await api(path+'route',r)
+     routeSeen=trip.batched
+     log('Route · '+trip.stops.map(s=>s.kind).join(' → ')+' · '+trip.saved_km+' km saved')
+     for(const stop of trip.stops){
+      await wait(1200)
+      await api(path+'location',r,{lat:stop.lat,lng:stop.lng})
+      await wait(650)
+      await status(stop.order_id,r,stop.kind==='pickup'?'PICKED_UP':'DELIVERED')
+      if(stop.kind==='dropoff')finish(stop.order_id)
+     }
+    }else{
+     await Promise.all([...held].map(async oid=>{
+      await status(oid,r,'PICKED_UP');await wait(1250)
+      const result=await status(oid,r,'DELIVERED')
+      if(result.rider_id!==r.id)throw Error('Assignment changed')
+      finish(oid)
+     }))
+    }
+   }
+   function finish(id){held.delete(id);delivered.add(id);el('bar').value=delivered.size;el('done').textContent=delivered.size}
+   await wait(small?350:1300)
+  }
+ }
+ await Promise.all([Promise.all(Array.from({length:small?2:24},producer)).then(()=>ready=true),...riders.map(ride)])
+ await tracked
+ if(delivered.size!==n||seen.size!==n||small&&(!routeSeen||locations.size<2))throw Error('Incomplete route or stream')
+ log(n+' delivered · no duplicate assignments · '+peak+' peak load'+(small?' · '+events+' SSE frames':''))
+ el('status').textContent='Passed'
+ }catch(e){log(e.message);el('status').textContent='Stopped'}
+ finally{controller.abort();clearTimeout(kill);clearInterval(timer);el('pair').disabled=el('load').disabled=false}
+}
+el('pair').onclick=()=>run(2)
+el('load').onclick=()=>run(300)
+</script></html>

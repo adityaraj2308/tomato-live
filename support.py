@@ -28,7 +28,7 @@ def intent(q):
 
 
 def classify_delay(o, data):
-    age = time.time() - o["changed"]
+
     if o["status"] in ("DELIVERED", "CANCELLED"):
         return "CLOSED", "Tracking has ended."
     if not o["paid"]:
@@ -46,14 +46,24 @@ def classify_delay(o, data):
     return "IN_TRANSIT", "Delivery is underway."
 
 
-def answer(q, get_order, get_tracking):
+def answer(q, get_order, get_tracking, dispatch_facts):
     route = intent(q)
     o = get_order()
     data = get_tracking(o)
     reason, detail = classify_delay(o, data)
+    tools = ["get_order", "get_tracking", "classify_delay"]
+    facts = {"stage_seconds": max(0, int(time.time() - o["changed"]))}
+    if reason == "DISPATCH":
+        tools.append("dispatch_facts")
+        facts.update(dispatch_facts(o["id"]))
+        if facts["offer_pending"]:
+            detail += " A rider has an open offer."
+        else:
+            detail += " Dispatch is waiting for an eligible rider."
     text = f"Order {o['id']} is {o['status']}. {detail}"
     if route == "delay":
-        text += " There is no confirmed cause of lateness beyond this recorded stage."
+        if reason != "CLOSED":
+            text += f" The last order update was {facts['stage_seconds']} seconds ago. No promised delivery time is recorded, so lateness cannot be confirmed."
     if data["location"]:
         p = data["location"]
         text += f" Rider at {p['lat']:.5f}, {p['lng']:.5f}. Estimated delivery in {math.ceil(data['eta_seconds']/60)} min."
@@ -62,5 +72,6 @@ def answer(q, get_order, get_tracking):
         intent=route,
         delay_reason=reason,
         order=data,
-        tool_calls=["get_order", "get_tracking", "classify_delay"],
+        tool_calls=tools,
+        evidence=facts,
     )

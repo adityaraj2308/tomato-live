@@ -1,3 +1,4 @@
+from routing import distance
 import sqlite3, os, math, time, logging
 from contextlib import contextmanager
 from uuid import uuid4
@@ -18,7 +19,18 @@ db.executescript("""
 pragma journal_mode=WAL;
 create table if not exists actors(id text primary key, role text,lat real,lng real,seen real,capacity int);
 create virtual table if not exists geo using rtree(rid,minlat,maxlat,minlng,maxlng);
+create index if not exists recent on actors(seen);
 create table if not exists orders(id text primary key,customer_id text,restaurant_id text,total real,status text,paid int,rider_id text,lat real,lng real,created real,changed real,key text,fingerprint text,unique(customer_id,key));
+create trigger if not exists assignment_guard before update of rider_id on orders
+when new.rider_id is not null
+begin
+ select case when old.rider_id is not null or old.status!='READY' or old.paid!=1
+ then raise(abort,'Invalid assignment') end;
+ select case when (select count(*) from orders where rider_id=new.rider_id and status in ('READY','PICKED_UP')) >=
+ coalesce((select capacity from actors where id=new.rider_id and role='rider'),0)
+ then raise(abort,'Capacity reached') end;
+end;
+create index if not exists stages on orders(status,changed);
 create index if not exists loads on orders(rider_id,status);
 create table if not exists payments(id text primary key,order_id text unique);
 create table if not exists jobs(order_id text primary key,due real);
@@ -56,17 +68,6 @@ def locate(rid, lat, lng, now):
     )
 
 
-def distance(a, b):
-    x, y = map(math.radians, (a["lat"], b["lat"]))
-    h = (
-        math.sin((x - y) / 2) ** 2
-        + math.cos(x)
-        * math.cos(y)
-        * math.sin(math.radians(a["lng"] - b["lng"]) / 2) ** 2
-    )
-    return 12742 * math.asin(min(1, math.sqrt(h)))
-
-
 def load(d, rid):
     return one(
         "select count(*) from orders where rider_id=? and status in ('READY','PICKED_UP')",
@@ -80,7 +81,23 @@ def clear(oid):
         db.execute(f"delete from {table} where order_id=?", (oid,))
 
 
+surge_radius = max(radius, float(os.getenv("SURGE_RADIUS_KM", "8")))
+
+
+def pressure(d, now):
+    waiting = one(
+        "select count(*) from jobs j where not exists(select 1 from offers f where f.order_id=j.order_id and expires>?)",
+        now,
+        d=d,
+    )[0]
+    surge = waiting >= 5
+    return dict(
+        waiting=waiting, surge=surge, radius_km=surge_radius if surge else radius
+    )
+
+
 def dispatch(d, oid, now):
+    radius = pressure(d, now)["radius_km"]
     d.execute("delete from offers where order_id=?", (oid,))
     shop = one(
         "select a.* from actors a join orders o on o.restaurant_id=a.id where o.id=?",
