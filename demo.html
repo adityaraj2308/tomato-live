@@ -72,7 +72,7 @@ async function run(n){
    buf+=value
    let parts=buf.split('\n\n');buf=parts.pop()
    for(const part of parts)if(part.startsWith('data:')){
-    let o=JSON.parse(part.slice(5));events++
+    let o=JSON.parse(part.slice(5).split('\n')[0]);events++
     if(o.location)locations.add(o.location.lat)
     log('SSE · '+o.status+(o.location?' · '+o.location.lat.toFixed(5)+'° · ETA '+o.eta_seconds+'s':''))
    }

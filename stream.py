@@ -1,36 +1,53 @@
-"""One bounded, latest-value stream per subscriber, on the API event loop."""
+"""Post-commit snapshots and bounded per-order replay within one API process."""
 
 import asyncio, json, time
-from collections import defaultdict
-from contextlib import asynccontextmanager
+from collections import defaultdict, OrderedDict, deque
+from itertools import count
+from uuid import uuid4
 
 listeners = defaultdict(set)
+history = OrderedDict()
+epoch = uuid4().hex[:12]
+seq = count(1)
 
 
 def notify(oid):
-    for queue in listeners.get(oid, ()):
-        if queue.full():
-            queue.get_nowait()
-        queue.put_nowait(True)
+    for q in listeners.get(oid, ()):
+        if not q.full():
+            q.put_nowait(True)
 
 
-async def frames(oid, expires, read):
+def record(oid, data):
+    log = history.setdefault(oid, deque(maxlen=64))
+    if not log or log[-1][1] != data:
+        log.append((f"{epoch}-{next(seq)}", data))
+    history.move_to_end(oid)
+    if len(history) > 2048:
+        history.popitem(last=False)
+    return log
+
+
+async def frames(oid, expires, read, cursor=None):
     q = asyncio.Queue(maxsize=1)
     listeners[oid].add(q)
-    last = None
     try:
         while time.time() < expires:
             data = read()
-            if data != last:
-                yield "data: " + json.dumps(data) + "\n\n"
-                last = data
+            events = list(record(oid, data))
+            start = next(
+                (i + 1 for i, (key, _) in enumerate(events) if key == cursor),
+                len(events) - 1,
+            )
+            for key, item in events[start:]:
+                cursor = key
+                yield "data: " + json.dumps(item) + "\nid: " + key + "\nretry: 1500\n\n"
             if data["status"] in ("CANCELLED", "DELIVERED"):
                 return
-            timeout = min(15, expires - time.time())
+            delay = min(15, expires - time.time())
             if data["location"]:
-                timeout = min(timeout, data["location"]["seen"] + 60 - time.time())
+                delay = min(delay, data["location"]["seen"] + 60 - time.time())
             try:
-                await asyncio.wait_for(q.get(), max(0.01, timeout))
+                await asyncio.wait_for(q.get(), max(0.01, delay))
             except asyncio.TimeoutError:
                 yield ": heartbeat\n\n"
     finally:

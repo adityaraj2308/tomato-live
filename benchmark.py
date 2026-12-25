@@ -7,6 +7,7 @@ from simulate import simulate
 async def run():
     with tempfile.TemporaryDirectory() as tmp:
         os.environ.update(
+            TOMATO_VAULT="",
             JWT_SECRET=secrets.token_hex(32),
             WEBHOOK_SECRET=secrets.token_hex(32),
             ENABLE_EVAL="true",

@@ -31,6 +31,6 @@ Use the code links to trace each answer, then explain the trade-off in your own 
 - Demand is city-wide. At five waiting jobs the search expands to 8 km. The closest eligible rider still wins. A zoned policy would avoid one neighbourhood changing another's radius.
 - [support.py](support.py) classifies question intent with naive Bayes. Authorized database tools provide the facts. An outstanding offer supports a dispatch explanation. GPS silence cannot establish an accident or traffic delay.
 - Rate limits are per process and fixed window. A shared deployment would need centralized counters and pub/sub. A single SQLite writer keeps the race argument simple but limits concurrent writes. An external transactional database with row locks, an outbox and a spatial cache is the next step.
-- The free host can lose data on restart. The database queue protects against a worker crash on surviving storage. It cannot protect against deletion of the storage itself.
+- The free host can lose data on restart. The database queue protects against a worker crash on surviving storage. The PostgreSQL checkpoint restores the last saved state after storage loss. Writes since that checkpoint can be lost.
 - Distinguish the local ASGI benchmark from the browser test. The browser includes network latency. Neither is the competition's private simulator.
 

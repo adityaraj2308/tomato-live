@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi.testclient import TestClient
 
 os.environ.update(
+    TOMATO_VAULT="",
     DB_PATH=tempfile.mktemp(),
     JWT_SECRET=secrets.token_hex(32),
     WEBHOOK_SECRET="test",
@@ -19,9 +20,15 @@ def headers(a):
 
 class API(unittest.TestCase):
     def setUp(self):
-        self.c = TestClient(app).__enter__()
+        from vault import tables
+        from store import path
+
+        if path != os.environ["DB_PATH"]:
+            raise RuntimeError("Tests require an isolated database")
         with transaction():
-            db.execute("update actors set seen=0")
+            for table in [*tables, "sandbox", "geo"]:
+                db.execute("delete from " + table)
+        self.c = TestClient(app).__enter__()
         a = self.c.post(
             "/api/eval/actors",
             json=dict(
@@ -263,3 +270,206 @@ class API(unittest.TestCase):
         main.windows[minute] = {self.r["id"]: 3000}
         assert self.c.post(url, headers=headers(self.r), json=point).status_code == 429
         main.windows.clear()
+
+    def test_dashboard_enabled(self):
+        assert "Fleet map" in self.c.get("/").text
+
+    def test_openapi_routes(self):
+        assert "/api/orders/{id}/track" in self.c.get("/openapi.json").json()["paths"]
+
+    def test_security_headers(self):
+        h = self.c.get("/health").headers
+        assert h["x-frame-options"] == "DENY" and len(h["x-request-id"]) == 32
+
+    def test_body_budget(self):
+        assert self.c.post("/api/orders", content=b"0" * 65537).status_code == 413
+
+    def test_bad_token(self):
+        assert (
+            self.c.get(
+                "/api/orders/x", headers={"Authorization": "Bearer x"}
+            ).status_code
+            == 401
+        )
+
+    def test_unknown_order(self):
+        assert (
+            self.c.get("/api/orders/unknown", headers=headers(self.b)).status_code
+            == 404
+        )
+
+    def test_no_empty_key(self):
+        assert self.create(" ").status_code == 422
+
+    def test_order_history(self):
+        oid = self.ready("audit")
+        r = self.c.get("/api/orders/" + oid + "/history", headers=headers(self.b))
+        assert [e["kind"] for e in r.json()["events"]][:4] == [
+            "PLACED",
+            "PAID",
+            "ACCEPTED",
+            "READY",
+        ]
+
+    def test_private_history(self):
+        oid = self.create().json()["id"]
+        assert (
+            self.c.get(
+                "/api/orders/" + oid + "/history", headers=headers(self.other)
+            ).status_code
+            == 403
+        )
+
+    def test_duplicate_payment_parallel(self):
+        oid = self.create().json()["id"]
+        with ThreadPoolExecutor(6) as pool:
+            statuses = list(pool.map(lambda _: self.pay(oid), range(6)))
+        assert sorted(statuses) == [200] + [409] * 5
+
+    def test_recovery_before_pickup(self):
+        from store import recover
+
+        oid = self.ready("recover")
+        assert self.accept(self.r, self.offer(self.r)) == 200
+        with transaction():
+            db.execute("update actors set seen=0 where id=?", (self.r["id"],))
+            recover(db, time.time())
+        assert self.status(oid, "PICKED_UP", self.r) == 403
+        assert self.accept(self.s, self.offer(self.s)) == 200
+
+    def test_recovery_after_pickup(self):
+        from store import recover
+
+        oid = self.ready("hold")
+        assert self.accept(self.r, self.offer(self.r)) == 200
+        assert self.status(oid, "PICKED_UP", self.r) == 200
+        with transaction():
+            recover(db, time.time() + 61)
+        assert self.status(oid, "DELIVERED", self.r) == 200
+
+    def test_dead_letter_retry(self):
+        from store import retry
+
+        oid = self.ready("failed")
+        with transaction():
+            for _ in range(5):
+                retry(db, oid, time.time(), "Synthetic")
+            assert not db.execute(
+                "select * from jobs where order_id=?", (oid,)
+            ).fetchone()
+        url = "/api/admin/retry/" + oid
+        assert self.c.post(url, headers=headers(self.b)).status_code == 403
+        assert (
+            self.c.post(
+                url, headers=headers({"token": token("ops", "admin")})
+            ).status_code
+            == 200
+        )
+        assert self.offer(self.r)["order_id"] == oid
+
+    def test_backoff(self):
+        from store import retry
+
+        oid = self.ready("backoff")
+        now = time.time()
+        with transaction():
+            for i in range(4):
+                retry(db, oid, now, "Failure")
+                assert (
+                    db.execute(
+                        "select due from jobs where order_id=?", (oid,)
+                    ).fetchone()[0]
+                    == now + 2**i
+                )
+
+    def test_last_event_id(self):
+        from stream import record, frames
+
+        a = {"status": "READY", "location": None}
+        cursor = record("trace", a)[-1][0]
+        record("trace", dict(a, status="PICKED_UP"))
+
+        async def run():
+            stream = frames(
+                "trace", time.time() + 1, lambda: dict(a, status="DELIVERED"), cursor
+            )
+            return [x async for x in stream]
+
+        data = asyncio.run(run())
+        assert len(data) == 2 and "PICKED_UP" in data[0] and "DELIVERED" in data[1]
+
+    def test_bounded_replay(self):
+        from stream import record
+
+        for i in range(80):
+            log = record("bounded", {"n": i})
+        assert len(log) == 64 and log[0][1]["n"] == 16
+
+    def test_vault_integrity(self):
+        from vault import dump, restore
+
+        with self.assertRaises(ValueError):
+            restore(db, b"other", dump(db, b"test"))
+
+    def test_vault_restore(self):
+        import sqlite3
+        from vault import dump, restore
+
+        oid = self.ready("persist")
+        copy = sqlite3.connect(":memory:", isolation_level=None)
+        db.backup(copy)
+        from vault import tables
+
+        for t in tables:
+            copy.execute("delete from " + t)
+        copy.execute("delete from geo")
+        restore(copy, b"key", dump(db, b"key"))
+        assert (
+            copy.execute("select status from orders where id=?", (oid,)).fetchone()[0]
+            == "READY"
+        )
+        assert copy.execute("select count(*) from geo").fetchone()[0] > 0
+        copy.close()
+
+    def test_percentiles(self):
+        from main import percentiles
+
+        assert percentiles(range(1, 101)) == {"p50": 50, "p95": 95, "p99": 99}
+
+    def test_sandbox_support_privacy(self):
+        oid = self.create().json()["id"]
+        res = self.c.post(
+            "/api/showcase/ask", json={"order_id": oid, "question": "where?"}
+        )
+        assert res.status_code == 404
+
+    def test_sandbox_dispatch_isolation(self):
+        oid = self.ready("isolated")
+        with transaction():
+            db.execute("insert into sandbox values(?)", (self.shop["id"],))
+            db.execute("delete from offers where order_id=?", (oid,))
+            db.execute("update jobs set due=0 where order_id=?", (oid,))
+        time.sleep(0.25)
+        assert not db.execute(
+            "select * from offers where order_id=?", (oid,)
+        ).fetchone()
+
+    def test_actor_hook_off(self):
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {"ENABLE_EVAL": "false"}):
+            assert (
+                self.c.post(
+                    "/api/eval/actors",
+                    json=dict(riders=1, customers=1, restaurants=1, near=point),
+                ).status_code
+                == 404
+            )
+
+    def test_capacity_database_guard(self):
+        import sqlite3
+
+        oid = self.ready("guard")
+        assert self.accept(self.r, self.offer(self.r)) == 200
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute("update orders set rider_id=? where id=?", (self.s["id"], oid))

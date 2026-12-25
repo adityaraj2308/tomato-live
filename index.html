@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tomato Live · Dispatch</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f7f9;color:#1c2331;font:14px/1.5 Inter,"Segoe UI",system-ui,sans-serif;--red:#e23d31;--muted:#687384;--line:#e6e8ed}
+button,input,select{font:inherit;color:inherit}a,button{text-decoration:none;color:inherit;cursor:pointer}button{border:0;background:none;padding:0}button:focus-visible,a:focus-visible{outline:3px solid #8c92fc}
+svg{vertical-align:middle}svg.ico{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
+aside{width:213px;position:fixed;inset:0 auto 0 0;background:white;border-right:1px solid var(--line);padding:26px 16px 18px;display:flex;flex-direction:column;z-index:4}
+.brand{font-size:23px;font-weight:850;letter-spacing:-1.25px;display:flex;gap:9px;align-items:center;margin:0 7px 32px}.brand em{font-size:11px;text-transform:uppercase;letter-spacing:.6px;background:#fff0ec;color:#d73527;border-radius:6px;padding:2px 5px;font-style:normal;margin-left:-4px}
+nav{display:grid;gap:5px}nav a,aside footer a{display:flex;gap:12px;padding:12px 13px;align-items:center;border-radius:10px;font-weight:550;color:#556072}nav a:hover,aside footer a:hover,.btn:hover{background:#f5f6f9}nav a.active{background:#fff0ed;color:#d53728;font-weight:680}
+small,.muted{color:var(--muted)}.cap{letter-spacing:1.3px;font-size:10.5px;text-transform:uppercase;font-weight:700;color:#818a99;margin:15px 13px 8px}
+aside footer{margin-top:auto;border-top:1px solid var(--line);padding-top:14px}main{margin-left:213px;padding:28px 3.1vw 40px;max-width:1800px}
+.row,.tools,.pill,.btn,.label{display:flex;align-items:center;gap:10px}.row{justify-content:space-between}.tools{flex-wrap:wrap}.btn,select,input{padding:9px 13px;border-radius:9px;border:1px solid #dfe2e8;background:white;font-size:13px;font-weight:550}
+.primary,.primary:hover{background:var(--red);border-color:var(--red);color:white}.primary:hover{filter:brightness(.94)}
+h1,h2,h3,p{margin:0}h1{font-size:30px;letter-spacing:-1.15px;line-height:1.2}h2{font-size:17px;letter-spacing:-.42px}h3{font-size:14px}header p{margin-top:6px;color:var(--muted);font-size:13px}
+.pill{display:inline-flex;gap:6px;padding:5px 9px;background:#e5f7ef;color:#10764e;font-size:12px;font-weight:650;border-radius:30px;white-space:nowrap}.pill:before{content:"";background:currentColor;height:6px;width:6px;border-radius:100%}
+.amber{color:#965a07;background:#fff4df}.violet{color:#6754c8;background:#f0edff}.blue{color:#2665b2;background:#eaf3ff}
+.card{background:white;border:1px solid var(--line);border-radius:16px;box-shadow:0 2px 3px #29344303;overflow:hidden}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin:24px 0 20px}.stat{padding:18px 20px}.stat strong{display:block;font-weight:680;font-size:31px;letter-spacing:-1px;margin:5px 0 0}.stat span{font-weight:550;color:#566173;font-size:13px}.stat small{font-size:12px}.tile{border-radius:12px;width:39px;height:39px;display:grid;place-items:center;background:var(--bg);color:var(--tone)}.tile svg.ico{width:21px;height:21px}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 318px;gap:19px}.head{padding:17px 20px;min-height:61px;border-bottom:1px solid var(--line)}
+#field{position:relative;overflow:hidden;isolation:isolate;background:#eeeae3;min-height:361px;flex:1;touch-action:none;cursor:grab}
+#field:active{cursor:grabbing}#city{position:absolute;inset:0;width:100%;height:100%}.map{display:flex;flex-direction:column}.legend{padding:13px 19px;display:flex;align-items:center;gap:17px;font-size:12px;color:#536075;flex-wrap:wrap}.legend span{display:flex;align-items:center;gap:6px}.dot{display:inline-block;border-radius:50%;width:9px;height:9px;background:var(--clr)}
+#zoom{position:absolute;bottom:15px;right:14px;display:grid;border-radius:9px;overflow:hidden;box-shadow:0 1px 7px #33415524}#zoom button{background:#fff;width:34px;height:34px;font-size:20px;border-bottom:1px solid var(--line)}#zoom button:hover{background:#f4f4f4}
+#layers{position:absolute;left:14px;top:13px;background:#fffffff5;box-shadow:0 2px 8px #463a3012;padding:7px 10px;font-size:12px;border-radius:8px;color:#48556a}
+#city [data-id]{cursor:pointer}.detail{padding:18px 20px}.id{font:600 13px ui-monospace,Consolas,monospace;letter-spacing:.2px}.eta{margin:15px 0;padding:13px;background:#fff5ef;border-radius:10px;color:#96362a}.eta strong{font-size:21px;letter-spacing:-.6px}.step{display:flex;gap:11px;align-items:center;font-size:13px;position:relative;padding:7px 0;color:var(--muted)}.step i{width:17px;height:17px;border-radius:100%;display:grid;place-items:center;font-style:normal;font-size:11px;color:white;background:#d5dae3;z-index:1}.step:not(:last-child):after{position:absolute;left:8px;top:21px;height:100%;border-left:1px dashed #ced4de;content:""}.step.finished i{background:#16865a}.step.current i{background:var(--red);box-shadow:0 0 0 4px #ffebe8}.step.current,.step.finished{color:#202938;font-weight:560}
+.person{padding:14px 0;border-top:1px solid var(--line);margin-top:12px}.avatar{display:grid;place-items:center;width:34px;height:34px;border-radius:50%;color:#54529e;background:#eeecff;font-weight:700;font-size:12px}.wide{width:100%;justify-content:center}
+.list{margin-top:20px}.scroll{overflow:auto;max-height:460px}table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap;font-size:13px}th,td{padding:13px 20px;border-bottom:1px solid #eff0f3}th{background:#fafbfc;color:#6d7586;font-size:12px;font-weight:580;position:sticky;top:0;z-index:1}tbody tr{cursor:pointer}tbody tr:hover,tbody tr.chosen{background:#fff7f4}tbody tr:last-child td{border-bottom:0}
+#notice{background:#fff1e7;color:#8e3e1c;padding:12px;margin:16px 0;border-radius:10px}.chart{height:200px;display:flex;align-items:flex-end;gap:6px;padding:18px 0;border-bottom:1px solid var(--line)}.bar{background:#f16a59;flex:1;max-width:55px;border-radius:5px 5px 0 0;min-height:2px}.bar:hover{background:#bf3327}
+#chat{margin:18px 0;display:grid;gap:12px;max-height:370px;overflow:auto}.bubble{padding:13px;border-radius:12px;background:#f3f5f8;max-width:86%;overflow-wrap:anywhere}.mine{justify-self:end;background:#ffebe6;color:#9f3227}
+#ask input{flex:1;min-width:80px}.spaced{margin-top:18px}.panel{padding:22px}.hide,[hidden]{display:none!important}.foot{text-align:center;color:#788394;font-size:12px;margin-top:22px}
+@media(max-width:1130px){aside{width:74px;padding:22px 10px}.brand{margin:0 auto 28px}.brand span,.brand em,aside a span,.cap{display:none}nav a,aside footer a{justify-content:center}main{margin-left:74px;padding:24px 20px}.grid{grid-template-columns:minmax(0,1fr) 285px}.stat{padding:14px}.stats{gap:10px}}
+@media(max-width:850px){.grid{grid-template-columns:1fr}.stats{grid-template-columns:1fr 1fr}.head{flex-wrap:wrap}.map{min-height:420px}#field{min-height:315px}header.row{flex-wrap:wrap}.tools input{max-width:150px}}
+@media(max-width:620px){aside{position:static;width:100%;padding:12px 14px 6px;border-bottom:1px solid var(--line)}.brand{margin:0 0 9px}.brand span,.brand em,aside a span{display:inline}nav{display:flex;overflow:auto}nav a{white-space:nowrap;font-size:12px;padding:9px;gap:6px}aside footer{display:none}main{margin:0;padding:19px 12px}h1{font-size:25px}.stat{padding:12px}.stat span{font-size:12px}.stat strong{font-size:26px}.tile{width:28px;height:28px;border-radius:8px}.tile svg.ico{width:17px}.stats{margin:16px 0}.head{padding:13px}.legend{gap:10px;padding:12px}.tools{gap:6px}.map{min-height:360px}#field{min-height:260px}.panel{padding:15px}.btn,select,input{padding:8px}.stat small{font-size:11px}#clock{display:none}}
+</style></head><body>
+<aside><a href="#dispatch" class="brand" aria-label="Tomato Live home"><svg width="33" height="34" viewBox="0 0 40 40"><path fill="#e73b2e" d="M19 9C-2 3-5 34 16 38c17 4 27-18 17-26-4-4-8-4-14-3"/><path fill="#19764d" d="M19 10Q9 13 6 5q9 0 13 3Q17 3 22 0l2 1-2 7Q28 3 34 6q-4 6-12 5l3 6-6-5-6 4Z"/><path fill="none" stroke="white" stroke-width="3" stroke-linecap="round" d="M8 23q-1-5 3-7"/></svg><span>tomato</span><em>Live</em></a>
+<div class="cap">Operations</div><nav id="nav"></nav><footer><a href="/docs" title="API documentation" data-icon="code"><span>API docs ↗</span></a><a href="https://github.com/adityaraj2308/tomato-live" title="GitHub" data-icon="git"><span>GitHub ↗</span></a></footer></aside>
+<main><header class="row"><div><h1 id="title">Live dispatch</h1><p> Bengaluru · Simulated fleet on the live API </p></div><div class="tools"><small id="clock"></small><span class="pill amber" id="connected">Connecting</span><a class="btn" href="/docs" data-icon="code">API docs</a><a href="/demo" class="btn primary" data-icon="play">Simulation</a></div></header>
+<div hidden id="notice" role="alert"></div><div class="stats" id="stats"></div>
+<div class="grid" id="dispatch">
+<section class="card map"><div class="head row"><h2>Fleet map</h2><span class="muted" id="maplabel">Loading positions…</span></div>
+<div id="field"><svg id="city" viewBox="0 0 900 500" preserveAspectRatio="xMidYMid meet" aria-label="Schematic delivery map"><g id="world"><g id="land"></g><g id="routes"></g><g id="pins"></g></g></svg>
+<button id="layers" data-icon="layers">All routes</button><div id="zoom"><button aria-label="Zoom in" id="plus">+</button><button aria-label="Zoom out" id="minus">−</button><button aria-label="Reset view" id="reset">⌖</button></div></div>
+<div class="legend"><span><i class="dot" style="--clr:#e34234"></i>Rider</span><span><i class="dot" style="--clr:#25314a"></i>Restaurant</span><span><i class="dot" style="--clr:#3469cc"></i>Drop-off</span><small style="margin-left:auto">Schematic map</small></div></section>
+<section class="card"><div class="head row"><h2>Order tracking</h2><span id="oid" class="id"></span></div><div id="details" class="detail">Waiting for the first order…</div></section></div>
+<section class="card panel" id="analytics" hidden><h2>Ready to assignment</h2><p class="muted">Most recent 30 assignments · seconds per order, oldest first</p><div class="chart" id="bars"></div><div class="tools spaced" id="percentiles"></div></section>
+<section class="card panel" id="support" hidden><div class="row"><h2>Order support</h2><select id="which" aria-label="Order"></select></div><p class="muted">Answers use the selected order’s recorded status, dispatch activity and GPS.</p><div id="chat" aria-live="polite"></div><div class="tools"><button class="btn" data-q="Where is my order?">Where is my order?</button><button class="btn" data-q="Why is it late?">Why is it late?</button></div><form id="ask" class="row spaced"><input id="question" maxlength="500" required placeholder="Ask about this order…" aria-label="Question"><button class="btn primary">Send</button></form></section>
+<section class="card list" id="table"><div class="head row"><h2 id="tabletitle">Orders</h2><div class="tools"><input type="search" id="search" placeholder="Search orders or riders" aria-label="Search"><select id="filter" aria-label="Filter orders"><option value="">All statuses</option><option value="active">Active</option><option value="ACCEPTED">Preparing</option><option value="READY">Ready</option><option value="PICKED_UP">In transit</option><option value="DELIVERED">Delivered</option></select></div></div>
+<div class="scroll"><table><thead id="thead"></thead><tbody id="rows"></tbody></table></div><div id="empty" class="panel muted" hidden>No matching records</div></section>
+<p class="foot">Showing up to 80 simulated orders · Updates every 2 seconds · <a href="/docs">OpenAPI ↗</a></p></main>
+<script>
+const $=id=>document.getElementById(id)
+const paths={grid:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',map:'M3 5l6-2 6 3 6-2v15l-6 2-6-3-6 2z M9 3v15 M15 6v15',box:'M3 7l9-5 9 5v10l-9 5-9-5z M3 7l9 5 9-5 M12 12v10 M8 4l9 5',bike:'M8 17a3 3 0 1 1-6 0 3 3 0 0 1 6 0 M22 17a3 3 0 1 1-6 0 3 3 0 0 1 6 0 M5 17l5-8h6l-5 8H5 M19 17L15 5h-3 M7 8h4',chart:'M3 3v18h18 M7 16v-4 M12 16V6 M17 16V9',chat:'M4 18Q2 17 2 12V8Q2 4 7 4h10q5 0 5 5v4q0 5-5 5h-6l-6 4v-4z M7 9h10 M7 13h6',code:'M7 7l-5 5 5 5 M17 7l5 5-5 5 M14 4l-4 16',git:'M6 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6 M6 16a3 3 0 1 0 0 6 3 3 0 0 0 0-6 M6 8v8 M18 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6 M18 8q0 6-12 6',play:'M6 3l14 9-14 9z',layers:'M12 3l10 5-10 5L2 8z M2 12l10 5 10-5 M2 16l10 5 10-5',time:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M12 6v6l4 2',check:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M7 12l3 3 7-7',shop:'M3 10l2-6h14l2 6M4 11v9h16v-9M9 20v-6h6v6M3 10q3 5 6 0 3 5 6 0 3 5 6 0',home:'M3 11l9-8 9 8v10h-7v-7h-4v7H3z'}
+const icon=k=>'<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[k]+'"/></svg>'
+const pages={dispatch:['map','Live dispatch'],orders:['box','Orders'],riders:['bike','Riders'],analytics:['chart','Analytics'],support:['chat','AI support']}
+$('nav').innerHTML=Object.entries(pages).map(([id,[k,t]])=>'<a title="'+t+'" href="#'+id+'">'+icon(k)+'<span>'+t+'</span></a>').join('')
+document.querySelectorAll('[data-icon]').forEach(a=>a.insertAdjacentHTML('afterbegin',icon(a.dataset.icon)))
+let state={orders:[],riders:[],latency:{}},selected='',page='dispatch',all=false,scale=1,dx=0,dy=0,drag=null
+const tag=o=>'#'+o.id.slice(0,6).toUpperCase(),name=o=>state.riders[o.rider]?.name||'Unassigned',active=o=>o.status!=='DELIVERED',eta=o=>o.eta==null?'Pending':o.eta===0?(active(o)?'Arriving':'Delivered'):Math.ceil(o.eta/60)+' min'
+const labels={ACCEPTED:['Preparing','amber'],READY:['Ready','violet'],PICKED_UP:['In transit','blue'],DELIVERED:['Delivered','']}
+function badge(o){let [t,s]=labels[o.status]||[o.status,'amber'];return '<span class="pill '+s+'">'+t+'</span>'}
+function stat(t,n,s,k,tone,bg){return '<div class="card stat"><div class="row"><span>'+t+'</span><div class="tile" style="--bg:'+bg+';--tone:'+tone+'">'+icon(k)+'</div></div><strong>'+n+'</strong><small>'+s+'</small></div>'}
+function drawCity(){
+ let art='<defs><pattern id="blocks" width="120" height="90" patternUnits="userSpaceOnUse"><rect width="120" height="90" fill="#eae9e4"/><path d="M0 1H120M1 0V90M60 0V90M0 45H120M28 45V90M95 0V45" fill="none" stroke="#fff" stroke-width="4"/><path d="M10 11h39v22H10zM69 54h40v23H69z" fill="#e1e1db"/></pattern><filter id="shadow" x="-70%" y="-70%" width="240%" height="240%"><feDropShadow dx="0" dy="2" stdDeviation="2.4" flood-opacity=".22"/></filter></defs><rect x="-600" y="-600" width="2100" height="1800" fill="url(#blocks)" transform="rotate(-12 450 250)"/>'
+ art+='<path fill="#c7e4c6" d="M23 63l138-32 19 75-138 38z M271 315l83-17 21 76-88 21z M603 23l167-38 21 88-158 34z M738 333l104-24 16 69-101 19z M50 409l66-12 20 60-67 18z"/><path d="M512 -30Q440 72 533 104T585 225Q518 286 631 345T667 560" fill="none" stroke="#c0dfef" stroke-width="23"/><path d="M580 201Q683 230 635 271T568 247Z M630 365Q722 326 698 426T620 445Z" fill="#b4dcef"/>'
+ for(let path of ['M-80 215L202 149 377 155 572 117 774 159 980 116','M-50 409L152 360 230 306 434 288 720 231 952 235','M109 -35L169 155 255 264 311 541','M363 -50L399 114 392 312 478 540','M715 -50L680 137 715 301 814 540','M-50 46L140 102 284 217 475 242 557 354 970 434']){
+ art+='<path d="'+path+'" fill="none" stroke="#d9d9d1" stroke-width="14"/><path d="'+path+'" fill="none" stroke="white" stroke-width="11"/>'}
+ for(let [x,y,t] of [[255,95,'VASANTH NAGAR'],[480,213,'SHIVAJINAGAR'],[289,294,'CUBBON PARK'],[463,391,'RICHMOND TOWN'],[715,327,'ULSOOR'],[173,392,'CHAMRAJPET'],[674,69,'FRAZER TOWN']])art+='<text x="'+x+'" y="'+y+'" fill="#778285" font-size="12" font-weight="600" text-anchor="middle" letter-spacing="1.6">'+t+'</text>'
+ $('land').innerHTML=art
+}
+drawCity()
+function map(o){
+ let pins='',routes=''
+ function pin([x,y],k,id,color,r=16){
+ pins+='<g transform="translate('+x+' '+y+')" data-id="'+id+'"><circle r="'+r+'" fill="'+color+'" stroke="#fff" stroke-width="3" filter="url(#shadow)"/><path transform="translate(-10 -10) scale(.83)" d="'+paths[k]+'" fill="none" stroke="white" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/></g>'}
+ let visible=state.orders.filter(x=>x.id!==o.id&&active(x))
+ for(let x of [...visible,o]){
+ let focus=x===o,r=state.riders[x.rider],p=r&&active(x)?r.pos:x.start
+ if(focus||all){
+ let points=x.status==='READY'?[p,[x.start[0],p[1]],x.start,[x.end[0],x.start[1]],x.end]:[p,[x.end[0],p[1]],x.end]
+ let line=points.map(t=>t.join(',')).join(' ')
+ routes+='<g opacity="'+(focus?1:.45)+'"><polyline fill="none" points="'+line+'" stroke="#fff" stroke-linejoin="round" stroke-width="9"/><polyline points="'+line+'" fill="none" stroke="'+(focus?'#e53e32':'#7187ab')+'" stroke-width="4.5" stroke-linejoin="round" '+(!r?'stroke-dasharray="7 6"':'')+'/></g>'
+ pin(x.end,'home',x.id,'#3269d3')}
+ pin(x.start,'shop',x.id,'#26344b',focus?18:14)
+ }
+ state.riders.forEach((r,i)=>{let x=state.orders.find(a=>a.rider===i&&active(a));if(!x)return
+ if(x===o)pins+='<circle cx="'+r.pos[0]+'" cy="'+r.pos[1]+'" r="34" fill="#f8443328"/>'
+ pin(r.pos,'bike',x.id,'#e64030',x===o?23:17)})
+ $('pins').innerHTML=pins;$('routes').innerHTML=routes
+ $('maplabel').textContent=state.orders.filter(x=>x.status==='PICKED_UP').length+' in transit'
+}
+function transform(){$('world').setAttribute('transform','translate('+(450+dx)+' '+(250+dy)+') scale('+scale+') translate(-450 -250)')}
+$('plus').onclick=()=>{scale=Math.min(3,scale+.25);transform()};$('minus').onclick=()=>{scale=Math.max(.65,scale-.25);transform()};$('reset').onclick=()=>{scale=1;dx=dy=0;transform()}
+$('layers').onclick=()=>{all=!all;$('layers').innerHTML=icon('layers')+(all?' Selected route':' All routes');render()}
+$('field').onpointerdown=e=>{if(e.target.closest('button,[data-id]'))return;drag=[e.clientX,e.clientY,dx,dy];$('field').setPointerCapture(e.pointerId)}
+$('field').onpointermove=e=>{if(!drag)return;let f=1/$('city').getScreenCTM().a;dx=drag[2]+(e.clientX-drag[0])*f;dy=drag[3]+(e.clientY-drag[1])*f;transform()}
+$('field').onpointerup=$('field').onpointercancel=()=>drag=null
+function details(o){
+ $('oid').textContent=tag(o)
+ let idx={ACCEPTED:0,READY:o.rider==null?1:2,PICKED_UP:3,DELIVERED:4}[o.status]
+ $('details').innerHTML='<div class="row"><h3>'+o.shop+'</h3>'+badge(o)+'</div><div class="row eta"><span class="label">'+icon('time')+'Delivery ETA</span><strong>'+eta(o)+'</strong></div><div>'+['Restaurant accepted','Ready for pickup','Rider assigned','Out for delivery','Delivered'].map((t,i)=>'<div class="step '+(i<idx||idx===4?'finished':i===idx?'current':'')+'"><i>'+(i<idx||idx===4?'✓':'')+'</i>'+t+'</div>').join('')+'</div><div class="label person"><span class="avatar">'+(name(o).slice(0,1))+'</span><div><b>'+name(o)+'</b><br><small>Delivery partner</small></div></div><a class="btn wide" href="#support">'+icon('chat')+'Ask about this order</a>'
+}
+function render(){
+ const {orders,riders,latency}=state
+ let live=orders.filter(active),done=orders.length-live.length
+ let o=orders.find(x=>x.id===selected)||live.find(x=>x.rider!=null)||orders[0]
+ let at=latency.p50
+ $('stats').innerHTML=stat('Active orders',live.length,live.filter(x=>x.status==='READY'&&x.rider==null).length+' awaiting a rider','box','#db4332','#ffede8')+stat('Online riders',riders.filter(r=>r.online).length,riders.filter((r,i)=>r.online&&!live.some(x=>x.rider===i)).length+' available','bike','#16795e','#e5f6ef')+stat('Median dispatch',at==null?'—':at+'s','Ready to assigned','time','#6551c4','#efecff')+stat('Delivered',done,'Of '+orders.length+' recent orders','check','#346bc4','#eaf2ff')
+ if(!o)return
+ if(selected&&!orders.some(x=>x.id===selected))selected=''
+ if(page==='dispatch'){map(o);details(o)}
+ if(page==='analytics'){
+ let values=orders.filter(x=>x.seconds!=null).slice(0,30).reverse().map(x=>x.seconds)
+ $('bars').innerHTML=values.map(x=>'<div class="bar" title="'+x+' seconds" style="height:'+100*x/Math.max(.01,...values)+'%"></div>').join('')||'Waiting for assignments'
+ $('percentiles').innerHTML=Object.entries(latency).map(([k,n])=>'<span class="pill blue">'+k.toUpperCase()+' '+(n==null?'—':n+'s')+'</span>').join('')}
+ if(page==='support'&&!selected)selected=o.id
+ if(page==='support'&&document.activeElement!==$('which')){
+ $('which').innerHTML=orders.map(x=>'<option value="'+x.id+'">'+tag(x)+' · '+x.shop+'</option>').join('');$('which').value=o.id}
+ let fleet=page==='riders',q=$('search').value.toLowerCase(),f=$('filter').value
+ $('tabletitle').textContent=fleet?'Rider availability':'Recent orders';$('filter').hidden=fleet
+ $('thead').innerHTML='<tr>'+(fleet?['Rider','Connection','Current order','Destination','Load']:['Order ID','Restaurant','Rider','Status','ETA','Total']).map(x=>'<th>'+x+'</th>').join('')+'</tr>'
+ let rows=fleet?riders.map((r,i)=>{let job=live.find(x=>x.rider===i);return r.name.toLowerCase().includes(q)?'<tr '+(job?'data-id="'+job.id+'"':'')+'><td>'+r.name+'</td><td>'+(r.online?'Online':'Offline')+'</td><td>'+(job?tag(job):'Available')+'</td><td>'+(job?(job.status==='READY'?job.shop:'Drop-off'):'—')+'</td><td>'+(job?1:0)+' / 1</td></tr>':''}):orders.filter(x=>(!f||(f==='active'?active(x):x.status===f))&&(tag(x)+x.shop+name(x)).toLowerCase().includes(q)).map(x=>'<tr data-id="'+x.id+'" class="'+(x.id===o.id?'chosen':'')+'"><td><button class="id">'+tag(x)+'</button></td><td>'+x.shop+'</td><td>'+name(x)+'</td><td>'+badge(x)+'</td><td>'+eta(x)+'</td><td>₹'+x.total+'</td></tr>')
+ $('rows').innerHTML=rows.join('');$('empty').hidden=!!$('rows').children.length
+}
+function switchPage(){
+ page=Object.hasOwn(pages,location.hash.slice(1))?location.hash.slice(1):'dispatch'
+ $('title').textContent=pages[page][1];document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('active',a.hash==='#'+page))
+ for(let id of ['dispatch','analytics','support'])$(id).hidden=page!==id
+ $('search').value='';$('filter').value='';render();scrollTo(0,0)
+}
+window.onhashchange=switchPage;switchPage()
+$('search').oninput=$('filter').onchange=render
+$('which').onchange=()=>{selected=$('which').value;$('chat').replaceChildren()}
+document.addEventListener('click',e=>{let el=e.target.closest('[data-id]');if(el){selected=el.dataset.id;$('chat').replaceChildren();if(page!=='dispatch')location.hash='dispatch';render();scrollTo(0,0)}
+ let q=e.target.closest('[data-q]');if(q)ask(q.dataset.q)})
+function bubble(t,mine=false){let d=document.createElement('div');d.className='bubble'+(mine?' mine':'');d.textContent=t;$('chat').append(d);$('chat').scrollTop=$('chat').scrollHeight}
+async function ask(question){
+ let order_id=$('which').value;if(!order_id||!question.trim())return
+ bubble(question,true);$('question').value=''
+ try{let res=await fetch('/api/showcase/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({order_id,question})});let x=await res.json();if(order_id===$('which').value)bubble(x.answer?.replace(order_id,'#'+order_id.slice(0,6).toUpperCase())||x.error.message)}catch{bubble('Connection interrupted. Please retry.')}}
+$('ask').onsubmit=e=>{e.preventDefault();ask($('question').value)}
+async function poll(){
+ try{if(!document.hidden){let res=await fetch('/api/showcase',{signal:AbortSignal.timeout(8000)});if(!res.ok)throw Error()
+ state=await res.json();if(state.problem)throw Error()
+ $('connected').className='pill';$('connected').textContent='Live';$('notice').hidden=true
+ $('clock').textContent=new Date().toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata'})+' IST';render()}}
+ catch{$('connected').textContent='Reconnecting';$('connected').className='pill amber';$('notice').hidden=false;$('notice').textContent='Updates paused. Showing the last available snapshot while we reconnect.'}
+ setTimeout(poll,2000)}
+poll()
+</script></body></html>

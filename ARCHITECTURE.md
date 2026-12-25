@@ -35,7 +35,7 @@ READY and job insertion commit together. Every 100 ms the worker checks due jobs
 
 Only one offer exists per order. Its 30-second expiry also schedules the next search. Even if the worker stalls, acceptance checks the clock after taking the write lock. A late or repeated request gets 409. The worker skips previous recipients when another candidate is available. Acceptance rechecks load and freshness, conditionally updates an unassigned READY row, then clears the job and offers atomically. Cancellation uses the same lock. Delivered and cancelled orders immediately stop consuming capacity.
 
-After a payment, status, assignment or GPS commit, the API wakes affected subscribers. Each stream has one pending notification slot. A slow reader receives current state instead of an unbounded backlog. Reconnects read the database. A timer wakes at GPS expiry. It emits heartbeats after 15 seconds and stops on terminal states. ETA uses straight-line distance via pickup, a 1.2 road multiplier, 20 km/h and two minutes for pickup. Stale GPS hides the position. An offline assigned rider is not silently replaced after custody may have changed.
+After a payment, status, assignment or GPS commit, the API wakes affected subscribers. Each stream has one pending notification slot. A slow reader receives current state instead of an unbounded backlog. Reconnects read the database. A timer wakes at GPS expiry. It emits heartbeats after 15 seconds and stops on terminal states. ETA uses straight-line distance via pickup, a 1.2 road multiplier, 20 km/h and two minutes for pickup. Stale GPS hides the position. GPS silence before pickup revokes assignment and queues a replacement atomically. Once picked up, custody is retained.
 
 ## Scale limits
 
@@ -48,4 +48,12 @@ For two accepted jobs, enumerate at most 24 permutations, discarding any drop be
 
 ## Recovery boundary
 
-Jobs and deadlines survive a process restart with the same database. The free evaluation host can discard the file on spin-down or deploy. A persistent volume or external transactional database is necessary for durable production use. One process is required for the in-memory notification and rate-limit state.
+Jobs and deadlines survive a process restart with the same database. The free evaluation host can discard the file on spin-down or deploy. The optional Supabase PostgreSQL checkpoint restores evaluated orders, actors, jobs, payments, audit and latency. It is asynchronous, so strict zero-loss operation would require a durable transactional primary. One process is required for the in-memory notification and rate-limit state.
+
+## Failure boundaries
+
+One worker takes a savepoint per job. A failing dispatch rolls back the partial offer and records its retry separately within the outer transaction. The recovery scan and acceptance share the same writer lock as pickup. The detour check skips a candidate whose one existing assignment would cause either delivery to exceed its solo ETA by over eight minutes. Concurrent outstanding reservations are not yet assigned trips and may be paired before this check can compare them.
+
+A bounded replay cache stores committed snapshots for SSE resume. Per-subscriber wakeups still coalesce. The dashboard uses a separate synthetic customer, rider and restaurant group with server-side credentials. Only synthetic order records are available from the public showcase endpoints.
+
+The checkpoint reader captures all application tables under one SQLite read transaction, omits the public showcase and signs the compressed JSON. A restricted PostgreSQL function checks the server credential and compares the expected revision before changing the checkpoint. Restore verifies the signature, refuses to overwrite existing actors, and rebuilds the spatial index. A pause or network outage increases the recovery window.

@@ -64,7 +64,16 @@ def answer(q, get_order, get_tracking, dispatch_facts):
     if route == "delay":
         if reason != "CLOSED":
             text += f" The last order update was {facts['stage_seconds']} seconds ago. No promised delivery time is recorded, so lateness cannot be confirmed."
+    if reason == "STALE_GPS":
+        text += " ETA is paused until the next rider update."
+    elif reason == "PREPARATION" and facts["stage_seconds"] > 1200:
+        text += " The restaurant has been preparing this for over 20 minutes."
+    elif reason == "DISPATCH" and facts["attempts"] > 1:
+        text += f" {facts['attempts']} riders have been tried in this round."
     if data["location"]:
+        facts["gps_age_seconds"] = max(0, int(time.time() - data["location"]["seen"]))
+        if data.get("batched"):
+            text += " The ETA includes other stops on the shared route."
         p = data["location"]
         text += f" Rider at {p['lat']:.5f}, {p['lng']:.5f}. Estimated delivery in {math.ceil(data['eta_seconds']/60)} min."
     return dict(

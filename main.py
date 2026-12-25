@@ -1,5 +1,8 @@
+from vault import Vault
+from showcase import fleet
 from routing import active, route
-from stream import frames, notify
+from stream import frames, notify, record
+from guard import Guard
 from store import pressure
 from support import classify_delay
 from fastapi.responses import FileResponse
@@ -23,21 +26,35 @@ if len(secret) < 32 or not webhook:
 
 @asynccontextmanager
 async def lifespan(app):
+    app.state.vault = Vault()
+    await asyncio.to_thread(app.state.vault.start)
     stop = threading.Event()
-    thread = threading.Thread(target=worker, args=(stop,), daemon=True)
+    loop = asyncio.get_running_loop()
+    thread = threading.Thread(
+        target=worker,
+        args=(stop, lambda oid, rid: loop.call_soon_threadsafe(publish, oid, rid)),
+        daemon=True,
+    )
     app.state.worker = thread
     thread.start()
     yield
+    if fleet.task and not fleet.task.done():
+        fleet.task.cancel()
+        await asyncio.gather(fleet.task, return_exceptions=True)
     stop.set()
     thread.join()
+    await asyncio.to_thread(app.state.vault.close)
 
 
 app = FastAPI(
     title="Tomato Live",
-    version="2.0",
+    version="3.0",
     description="Live order dispatch  |  [Run the interactive delivery demo](/demo)  |  [Walkthrough](https://github.com/adityaraj2308/tomato-live#readme)",
     lifespan=lifespan,
 )
+
+
+app.add_middleware(Guard)
 
 
 def check(ok, msg="Forbidden", code=403):
@@ -110,7 +127,7 @@ class Seed(BaseModel):
 
 @app.get("/", include_in_schema=False)
 async def root():
-    return RedirectResponse("/docs")
+    return FileResponse("index.html")
 
 
 @app.get("/demo", include_in_schema=False)
@@ -122,10 +139,15 @@ async def demo():
 
 
 def publish(oid, rid=None):
-    notify(oid)
+    if oid:
+        o = one("select * from orders where id=?", oid)
+        if o:
+            record(oid, snapshot(o))
+        notify(oid)
     if rid:
         for row in active(db, rid):
             if row["id"] != oid:
+                record(row["id"], snapshot(row))
                 notify(row["id"])
 
 
@@ -152,14 +174,30 @@ async def ops(u: User):
         **pressure(db, now),
         online=one("select count(*) from actors where seen>?", now - 60)[0],
         open_offers=one("select count(*) from offers where expires>?", now)[0],
-        stage_counts=counts
+        assignment_seconds=percentiles(
+            [
+                r[0]
+                for r in db.execute(
+                    "select seconds from latency order by rowid desc limit 5000"
+                )
+            ]
+        ),
+        dead_letters=[
+            dict(r) for r in db.execute("select * from failures where dead=1 limit 100")
+        ],
+        stage_counts=counts,
     )
 
 
 @app.get("/health")
 async def health():
     check(app.state.worker.is_alive(), "Worker unavailable", 503)
-    return {"ok": bool(one("select 1")), "unix": int(time.time())}
+    return {
+        "ok": bool(one("select 1")),
+        "unix": int(time.time()),
+        "storage": app.state.vault.status,
+        "revision": app.state.vault.revision,
+    }
 
 
 @app.post("/api/eval/actors")
@@ -216,6 +254,8 @@ def snapshot(o):
         r = actor(o["rider_id"])
         if time.time() - r["seen"] < 60:
             journey = route(db, r)
+            if not any(stop["order_id"] == o["id"] for stop in journey["stops"]):
+                return snapshot(one("select * from orders where id=?", o["id"]))
             stop = next(
                 s
                 for s in journey["stops"]
@@ -262,6 +302,10 @@ async def create(
     check(actor(u["sub"]), "Expired actor", 401)
     check(key.strip(), "Empty key", 422)
     shop = actor(b.restaurant_id)
+    check(
+        bool(one("select 1 from sandbox where actor=?", b.restaurant_id))
+        == bool(one("select 1 from sandbox where actor=?", u["sub"]))
+    )
     check(shop and shop["role"] == "restaurant", "Unknown restaurant", 404)
     total = round(sum(i.quantity * i.price for i in b.items), 2) if b.items else b.total
     check(
@@ -369,7 +413,7 @@ async def pay(req: Request, x_signature: str = Header("")):
         db.execute(
             "update orders set paid=1,changed=? where id=?", (time.time(), o["id"])
         )
-    notify(o["id"])
+    publish(o["id"])
     return {"paid": True}
 
 
@@ -464,11 +508,11 @@ async def accept(id: str, offerId: str, u: User):
     response_class=StreamingResponse,
     responses={200: {"content": {"text/event-stream": {}}}},
 )
-async def track(id: str, u: User):
+async def track(id: str, u: User, last_event_id: str | None = Header(None)):
     order(id, u)
 
     return StreamingResponse(
-        frames(id, u["exp"], lambda: snapshot(order(id, u))),
+        frames(id, u["exp"], lambda: snapshot(order(id, u)), last_event_id),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -499,3 +543,58 @@ async def ask(b: Ask, u: User):
         )
 
     return answer(b.question, lambda: order(b.order_id, u), snapshot, dispatch_facts)
+
+
+def percentiles(values):
+    import math
+
+    v = sorted(values)
+    return {
+        f"p{p}": round(v[math.ceil(len(v) * p / 100) - 1], 3) if v else None
+        for p in (50, 95, 99)
+    }
+
+
+@app.get("/api/orders/{id}/history")
+async def history(id: str, u: User):
+    order(id, u)
+    return {
+        "events": [
+            dict(r)
+            for r in db.execute(
+                "select seq,kind,at from audit where oid=? order by seq", (id,)
+            )
+        ]
+    }
+
+
+@app.post("/api/admin/retry/{id}")
+async def requeue(id: str, u: User):
+    check(u["role"] == "admin")
+    with transaction():
+        check(
+            db.execute("delete from failures where oid=? and dead=1", (id,)).rowcount,
+            "No failed job",
+            404,
+        )
+        db.execute("insert into jobs values(?,?)", (id, time.time()))
+    return {"queued": True}
+
+
+@app.get("/api/showcase", include_in_schema=False)
+async def overview(request: Request):
+    check(os.getenv("ENABLE_EVAL", "").lower() in ("1", "true"), "Disabled", 404)
+    limit(("screen", request.client.host if request.client else "local"), 300)
+    fleet.visit(app, webhook)
+    return fleet.snapshot(snapshot, percentiles)
+
+
+@app.post("/api/showcase/ask", include_in_schema=False)
+async def public_help(b: Ask, request: Request):
+    limit(("questions", request.client.host if request.client else "local"), 60)
+    check(
+        fleet.customer and any(oid == b.order_id for oid, _ in fleet.orders),
+        "Unknown demo order",
+        404,
+    )
+    return await ask(b, {"sub": fleet.customer["id"], "role": "customer"})
