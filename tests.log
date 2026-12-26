@@ -40,6 +40,6 @@ test_vault_integrity (test_api.API.test_vault_integrity) ... ok
 test_vault_restore (test_api.API.test_vault_restore) ... ok
 
 ----------------------------------------------------------------------
-Ran 40 tests in 4.431s
+Ran 40 tests in 3.984s
 
 OK

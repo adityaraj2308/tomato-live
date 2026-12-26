@@ -124,9 +124,19 @@ def dispatch(d, oid, now):
         d=d,
     )
     simulated = bool(one("select 1 from sandbox where actor=?", shop["id"], d=d))
-    radius = pressure(d, now, simulated)["radius_km"]
+    # Only the threshold matters here. Avoid counting the entire backlog per job.
+    surge = one(
+        """select 1 from jobs j join orders o on j.order_id=o.id
+        where (o.restaurant_id in (select actor from sandbox))=?
+        and not exists(select 1 from offers f where f.order_id=j.order_id and expires>?)
+        limit 1 offset 4""",
+        int(simulated),
+        now,
+        d=d,
+    )
+    search_radius = surge_radius if surge else radius
     x, y = shop["lat"], shop["lng"]
-    dx = radius / 110
+    dx = search_radius / 110
     dy = dx / max(0.00001, math.cos(math.radians(min(90, abs(x) + dx))))
     if abs(y) + dy >= 180:
         dy = 360
@@ -145,7 +155,7 @@ def dispatch(d, oid, now):
     target = one("select * from orders where id=?", oid, d=d)
     for r in sorted(candidates, key=lambda r: (distance(shop, r), r["id"])):
         km = distance(shop, r)
-        if km > radius:
+        if km > search_radius:
             break
         existing = active(d, r["id"])
         if len(existing) == 1:
@@ -163,8 +173,8 @@ def dispatch(d, oid, now):
                 continue
         best = (km, r["id"])
         break
-    due = now + 1
-    if best and best[0] <= radius:
+    due = now + (5 if now - target["changed"] > 120 else 1)
+    if best and best[0] <= search_radius:
         due = now + 30
         d.execute("insert into offers values(?,?,?,?)", (uid(), oid, best[1], due))
         d.execute(

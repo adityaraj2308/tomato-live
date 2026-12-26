@@ -48,9 +48,22 @@ async function run(n){
  async function api(path,actor,body,headers={},expected){
   if(actor)headers.Authorization='Bearer '+actor.token
   if(body)headers['Content-Type']='application/json'
-  const res=await fetch('/api/'+path,{signal,method:body?'POST':'GET',headers,body:body&&JSON.stringify(body)})
+  let res,uncertain=false
+  for(let attempt=0;attempt<3;attempt++){
+   try{res=await fetch('/api/'+path,{signal,method:body?'POST':'GET',headers,body:body&&JSON.stringify(body)})}
+   catch(e){if(signal.aborted||small||attempt===2)throw e;res=null}
+   if(small||expected||res&&![502,504].includes(res.status))break
+   if(attempt<2){uncertain=true;log('Retrying a gateway interruption');await wait(350*(attempt+1))}
+  }
   if(expected){if(res.status!==expected)throw Error(path+' expected '+expected+', got '+res.status);return}
-  if(!res.ok)throw Error(path+' returned '+res.status)
+  if(uncertain&&res.status===409&&!path.endsWith('/accept')){
+   const oid=body?.data?.order_id||path.split('/')[1]
+   if(oid){
+    const actual=await api('orders/'+oid,buyer)
+    if(body.status?actual.status===body.status:actual.paid)return actual
+   }
+  }
+  if(!res.ok)throw Object.assign(Error(path+' returned '+res.status),{status:res.status})
   return res.json()
  }
  try{
@@ -117,9 +130,16 @@ async function run(n){
     last=performance.now()
    }
    if(!small||ready){
-    for(const f of (await api(path+'offers',r)).offers){
+    const offers=(await api(path+'offers',r)).offers
+    for(const f of offers){
      const accept=path+'offers/'+f.offer_id+'/accept'
-     const o=await api(accept,r,{})
+     let o
+     try{o=await api(accept,r,{})}
+     catch(e){
+      if(small||e.status!==409)throw e
+      o=await api('orders/'+f.order_id,buyer)
+      if(o.rider_id!==r.id){log('Offer closed before acceptance');continue}
+     }
      if(o.rider_id!==r.id||seen.has(o.id))throw Error('Assignment conflict')
      seen.add(o.id);held.add(o.id);peak=Math.max(peak,held.size)
      if(peak>r.capacity)throw Error('Capacity exceeded')
@@ -149,10 +169,10 @@ async function run(n){
     }
    }
    function finish(id){held.delete(id);delivered.add(id);el('bar').value=delivered.size;el('done').textContent=delivered.size}
-   await wait(small?350:1300)
+   await wait(small?350:1900)
   }
  }
- await Promise.all([Promise.all(Array.from({length:small?2:100},producer)).then(()=>ready=true),...riders.map(ride)])
+ await Promise.all([Promise.all(Array.from({length:small?2:78},producer)).then(()=>ready=true),...riders.map(ride)])
  await tracked
  if(delivered.size!==n||seen.size!==n||small&&(!routeSeen||locations.size<2))throw Error('Incomplete route or stream')
  if(!small&&(performance.now()-start)>120000)throw Error('Delivered all orders outside the 120-second target')
