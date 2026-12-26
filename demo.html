@@ -20,7 +20,7 @@ progress{width:100%;accent-color:#11856a;height:14px}#feed{height:230px;overflow
 <h1>Dispatch lab</h1>
 <p>Follow two deliveries on one route or test 300 orders with 100 moving riders. Every request goes to this server.</p>
 <section><div class="row"><button id="pair">Track two orders</button><button id="load">Run 300 orders</button><button id="stop" hidden>Stop run</button></div>
-<details style="margin:18px 0"><summary>Advanced · test the official payment webhook</summary><p>Leave blank for a five-minute practice session, or enter the evaluation key for the official webhook.</p><input id="secret" type="password" placeholder="Optional evaluation key" autocomplete="off"></details>
+<p><label><input style="width:auto;min-width:0" id="grouped" type="checkbox" checked> Group parallel HTTP calls for the 300-order run</label><br><small>Each operation uses the same API, authentication and database checks. Uncheck for individual requests.</small></p><details style="margin:18px 0"><summary>Advanced · test the official payment webhook</summary><p>Leave blank for a five-minute practice session, or enter the evaluation key for the official webhook.</p><input id="secret" type="password" placeholder="Optional evaluation key" autocomplete="off"></details>
 <div class="stats"><div><small>Delivered</small><b id="done">0</b></div><div><small>Assigned</small><b id="count">0</b></div><div><small>Peak rider load</small><b id="peak">0</b></div><div><small>Elapsed</small><b id="clock">0s</b></div></div>
 <progress value="0" max="2" id="bar"></progress></section>
 <section><div class="row"><h2>Live activity</h2><span id="status" role="status">Ready</span></div><div id="feed" aria-live="polite">Choose a run to create synthetic actors and orders. Keep this tab open until delivery.</div></section>
@@ -45,12 +45,36 @@ async function run(n){
  el('status').textContent='Running'
  const seen=new Set(),delivered=new Set()
  let events=0,locations=new Set(),tracked,peak=0,routeSeen=false
+ const grouped=!small&&el('grouped').checked
+ let queue=[],flushTimer
+ function send(path,headers,body){
+  const raw=body&&JSON.stringify(body)
+  if(!grouped||path==='eval/actors'||path==='lab/start')return fetch('/api/'+path,{signal,method:body?'POST':'GET',headers,body:raw})
+  return new Promise((resolve,reject)=>{
+   queue.push({call:{path,headers,raw},resolve,reject})
+   if(queue.length===48)flush()
+   else if(queue.length===1)flushTimer=setTimeout(flush,35)
+  })
+ }
+ async function flush(){
+  clearTimeout(flushTimer)
+  const batch=queue
+  queue=[]
+  if(!batch.length)return
+  try{
+   const result=await fetch('/api/lab/batch',{signal,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(batch.map(b=>b.call))})
+   if(!result.ok){for(const b of batch)b.resolve(result);return}
+   const replies=await result.json()
+   if(replies.length!==batch.length)throw Error('Missing batch response')
+   replies.forEach(({body,status},i)=>batch[i].resolve({status,ok:status>=200&&status<300,json:async()=>body}))
+  }catch(e){batch.forEach(b=>b.reject(e))}
+ }
  async function api(path,actor,body,headers={},expected){
   if(actor)headers.Authorization='Bearer '+actor.token
   if(body)headers['Content-Type']='application/json'
   let res,uncertain=false
   for(let attempt=0;attempt<3;attempt++){
-   try{res=await fetch('/api/'+path,{signal,method:body?'POST':'GET',headers,body:body&&JSON.stringify(body)})}
+   try{res=await send(path,headers,body)}
    catch(e){if(signal.aborted||small||attempt===2)throw e;res=null}
    if(small||expected||res&&![502,504].includes(res.status))break
    if(attempt<2){uncertain=true;log('Retrying a gateway interruption');await wait(350*(attempt+1))}
@@ -75,6 +99,7 @@ async function run(n){
  const key=await crypto.subtle.importKey('raw',bytes(official?el('secret').value:practice_key),{name:'HMAC',hash:'SHA-256'},false,['sign'])
  el('secret').value=''
  const payment=(...args)=>api(official?'payments/webhook':'lab/payments',official?null:buyer,...args)
+ log(grouped?'Grouped HTTP · up to 48 operations per request':'Individual HTTP requests')
  log(official?'Official webhook mode':'Scoped practice payments')
  log(riders.length+' riders registered with capacity 2')
  const status=(id,a,status)=>api('orders/'+id+'/status',a,{status})
@@ -123,13 +148,13 @@ async function run(n){
  async function producer(){while(next<n){let i=next++;await create(i);if((i+1)%50===0)log('Order '+(i+1)+' reached READY')}}
  async function ride(r,i){
   const path='riders/'+r.id+'/', held=new Set()
-  let last=0,step=0
+  let step=0
+  const ping=()=>api(path+'location',r,{...near,lat:near.lat-.001-i*.0001+Math.sin(step++)*.0002})
+  await ping()
+  const pulse=setInterval(()=>{if(!small||!held.size)ping().catch(e=>{if(!signal.aborted){log(e.message);controller.abort()}})},5000)
+  signal.addEventListener('abort',()=>clearInterval(pulse),{once:true})
   while(delivered.size<n&&!signal.aborted){
-   if(performance.now()-last>5000||!last){
-    await api(path+'location',r,{...near,lat:near.lat-.001-i*.0001+Math.sin(step++)*.0002})
-    last=performance.now()
-   }
-   if(!small||ready){
+   if((!small||ready)&&seen.size<n){
     const offers=(await api(path+'offers',r)).offers
     for(const f of offers){
      const accept=path+'offers/'+f.offer_id+'/accept'
@@ -169,13 +194,14 @@ async function run(n){
     }
    }
    function finish(id){held.delete(id);delivered.add(id);el('bar').value=delivered.size;el('done').textContent=delivered.size}
-   await wait(small?350:1900)
+   if(delivered.size<n)await wait(small?350:1500)
   }
  }
- await Promise.all([Promise.all(Array.from({length:small?2:78},producer)).then(()=>ready=true),...riders.map(ride)])
+ await Promise.all([Promise.all(Array.from({length:small?2:150},producer)).then(()=>ready=true),...riders.map(ride)])
  await tracked
  if(delivered.size!==n||seen.size!==n||small&&(!routeSeen||locations.size<2))throw Error('Incomplete route or stream')
- if(!small&&(performance.now()-start)>120000)throw Error('Delivered all orders outside the 120-second target')
+ el('clock').textContent=((performance.now()-start)/1000).toFixed(1)+'s'
+ if(!small&&(performance.now()-start)>=120000)throw Error('Delivered all orders outside the 120-second target')
  log(n+' delivered · no duplicate assignments · '+peak+' peak load'+(small?' · '+events+' SSE frames':''))
  el('status').textContent='Passed'
  }catch(e){log(e.message);el('status').textContent='Stopped'}

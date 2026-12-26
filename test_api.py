@@ -608,3 +608,91 @@ class API(unittest.TestCase):
                 v.close()
 
         asyncio.run(run())
+
+    def test_grouped_calls_enforce_roles_and_limits(self):
+        path = "/api/lab/batch"
+        call = dict(path="riders/" + self.r["id"] + "/offers", headers=headers(self.r))
+        result = self.c.post(
+            path,
+            json=[call, {**call, "headers": headers(self.s)}, {**call, "headers": {}}],
+        )
+        assert [r["status"] for r in result.json()] == [200, 403, 401], result.text
+        assert self.c.post(path, json=[call] * 49).status_code == 422
+        assert (
+            self.c.post(path, json=[{**call, "path": "lab/batch"}]).status_code == 422
+        )
+        assert (
+            self.c.post(path, json=[{**call, "path": "orders/../admin"}]).status_code
+            == 422
+        )
+
+    def test_grouped_creation_and_webhook(self):
+        path = "/api/lab/batch"
+        req = dict(
+            path="orders",
+            headers={
+                **headers(self.b),
+                "Content-Type": "application/json",
+                "Idempotency-Key": "test",
+            },
+            raw=json.dumps(dict(restaurant_id=self.shop["id"], total=10)),
+        )
+        results = self.c.post(path, json=[req, req]).json()
+        oid = results[0]["body"]["id"]
+        assert results[1]["body"]["id"] == oid
+        ts = str(int(time.time()))
+        raw = json.dumps(
+            dict(
+                id="test", type="payment.succeeded", data=dict(order_id=oid, amount=10)
+            )
+        )
+        sig = hmac.digest(b"test", (ts + "." + raw).encode(), "sha256").hex()
+        payment = dict(
+            path="payments/webhook",
+            headers={"X-Signature": f"t={ts},v1={sig}"},
+            raw=raw,
+        )
+        result = self.c.post(path, json=[payment, payment]).json()
+        assert sorted(r["status"] for r in result) == [200, 409], result
+
+    def test_incremental_writes_during_confirmation(self):
+        from vault import Vault, replay
+        from unittest.mock import Mock
+
+        v = Vault()
+        v.key = "key"
+        v.rpc = Mock(return_value={"revision": 1})
+        v.flush(db)
+        oid = self.create().json()["id"]
+
+        def during(**kwargs):
+            assert self.pay(oid) == 200
+            return {"revision": 2}
+
+        v.rpc.side_effect = during
+        v.flush(db)
+        assert not replay(b"key", v.previous)["payments"]
+        assert replay(b"key", v.previous)["audit"][0][1] == oid
+        v.rpc.side_effect = None
+        v.flush(db)
+        assert replay(b"key", v.previous)["payments"] == [[oid, oid]]
+        db.execute("delete from latency")
+        db.execute("delete from audit where oid=?", (oid,))
+        v.flush(db)
+        assert replay(b"key", v.previous)["audit"] == []
+
+    def test_offer_ttl_and_rider_boundary(self):
+        from store import dispatch
+
+        oid = self.ready("boundary")
+        now = time.time()
+        with transaction():
+            db.execute("delete from attempts where order_id=?", (oid,))
+            db.execute("update actors set seen=? where id=?", (now - 60, self.r["id"]))
+            db.execute(
+                "update actors set seen=? where id=?", (now - 59.9, self.s["id"])
+            )
+            dispatch(db, oid, now)
+            row = db.execute("select * from offers where order_id=?", (oid,)).fetchone()
+            assert row["rider_id"] == self.s["id"]
+            assert row["expires"] == now + 30

@@ -8,12 +8,12 @@ from store import db, connect, transaction
 tables = {
     "actors": "id not in (select actor from sandbox)",
     "orders": "restaurant_id not in (select actor from sandbox)",
-    "payments": "order_id in (select id from orders where restaurant_id not in (select actor from sandbox))",
+    "payments": "exists(select 1 from orders o where o.id=order_id and o.restaurant_id not in (select actor from sandbox))",
 }
 for name in ("jobs", "attempts", "offers"):
     tables[name] = tables["payments"]
 for name in ("audit", "latency", "failures"):
-    tables[name] = tables["payments"].replace("order_id", "oid")
+    tables[name] = tables["payments"].replace("order_id", f"{name}.oid")
 
 
 def dump(d, key, capture=None):
@@ -86,6 +86,9 @@ def restore(d, key, payload):
         )
 
 
+tracked = dict(actors="id", orders="id", payments="id", audit="seq", latency="oid")
+
+
 class Vault:
     def __init__(self):
         self.config = os.getenv("TOMATO_VAULT", "")
@@ -97,9 +100,7 @@ class Vault:
         self.wake = threading.Event()
         self.pending = []
         self.lock = threading.Lock()
-        self.ledger = {}
         self.baseline = None
-        self.receipts = set()
         self.client = None
 
     async def confirmed(self):
@@ -150,45 +151,93 @@ class Vault:
         self.thread = threading.Thread(target=self.loop, daemon=True)
         self.thread.start()
 
+    def watch(self, d):
+        # Triggers run in the writer's transaction. Acknowledge only through
+        # the sequence captured by the same read snapshot as the row values.
+        d.execute(
+            "create table if not exists dirty(seq integer primary key autoincrement, tbl text, ident)"
+        )
+        d.execute("create index if not exists dirty_table on dirty(tbl,seq)")
+        for t, col in tracked.items():
+            for op, ref in [("insert", "new"), ("update", "new"), ("delete", "old")]:
+                d.execute(
+                    f"""create trigger if not exists dirty_{t}_{op} after {op} on {t}
+                begin insert into dirty(tbl,ident) values('{t}',{ref}.{col}); end"""
+                )
+
+    def capture(self, d, full):
+        d.execute("begin")
+        try:
+            seq = d.execute("select max(seq) from dirty").fetchone()[0]
+            rows = {}
+            removed = {}
+            for t, condition in tables.items():
+                if full or t not in tracked:
+                    values = d.execute(f"select * from {t} where {condition}")
+                    rows[t] = [list(r) for r in values]
+                    continue
+                col = tracked[t]
+                keys = {
+                    (r[0],)
+                    for r in d.execute("select ident from dirty where tbl=?", (t,))
+                }
+                if not keys:
+                    continue
+                # Force indexed lookups on changed primary keys only.
+                values = d.execute(
+                    f"""select * from {t} where {col} in
+                    (select ident from dirty where tbl=?) and {condition}""",
+                    (t,),
+                )
+                rows[t] = [list(r) for r in values]
+                removed[t] = keys.intersection(self.baseline[t]) - {
+                    (r[0],) for r in rows[t]
+                }
+            return seq, indexed(rows), removed
+        finally:
+            d.rollback()
+
     def flush(self, d):
-        rows = {}
-        payload = dump(d, self.key.encode(), rows)
-        orders = {row[0]: row for row in rows["orders"]}
-        changes = [row for oid, row in orders.items() if self.ledger.get(oid) != row]
-        receipts = [r for r in rows["payments"] if r[0] not in self.receipts]
-        current = indexed(rows)
-        if current != self.baseline:
-            wire = payload
-            if (
-                self.baseline is not None
-                and self.previous.count("\n") < 48
-                and len(self.previous) < 4000000
-            ):
-                delta = {}
-                for t, new in current.items():
-                    old = self.baseline[t]
-                    if old != new:
-                        delta[t] = [
-                            list(old.keys() - new.keys()),
-                            [r for i, r in new.items() if old.get(i) != r],
-                        ]
+        if self.baseline is None:
+            self.watch(d)
+        full = (
+            self.baseline is None
+            or self.previous.count("\n") >= 48
+            or len(self.previous) >= 4000000
+        )
+        seq, changed, removed = self.capture(d, full)
+        delta = {}
+        for t, new in changed.items():
+            old = self.baseline[t] if self.baseline else {}
+            gone = removed.get(t)
+            if gone is None:
+                gone = old.keys() - new.keys()
+            updates = [r for i, r in new.items() if old.get(i) != r]
+            if gone or updates:
+                delta[t] = [list(gone), updates]
+        if delta or self.baseline is None:
+            key = self.key.encode()
+            if full:
+                payload = wire = pack(
+                    key, {t: list(values.values()) for t, values in changed.items()}
+                )
+            else:
                 parent = self.previous.rsplit("\n", 1)[-1]
                 patch = pack(
-                    self.key.encode(),
+                    key,
                     {
                         "parent": hashlib.sha256(parent.encode()).hexdigest(),
                         "tables": delta,
                     },
                 )
-                if len(patch) < len(payload):
-                    wire = "+" + patch
-                    payload = self.previous + "\n" + patch
+                wire = "+" + patch
+                payload = self.previous + "\n" + patch
             try:
                 result = self.rpc(
                     expected=self.revision,
                     body=wire,
-                    changes=changes,
-                    receipts=receipts,
+                    changes=delta.get("orders", [[], []])[1],
+                    receipts=delta.get("payments", [[], []])[1],
                 )
             except Exception:
                 state = self.rpc()
@@ -197,9 +246,15 @@ class Vault:
                 result = state
             self.revision = result["revision"]
             self.previous = payload
-            self.baseline = current
-            self.ledger = orders
-            self.receipts.update(r[0] for r in receipts)
+            if full:
+                self.baseline = changed
+            else:
+                for t, (gone, updates) in delta.items():
+                    for ident in gone:
+                        self.baseline[t].pop(ident, None)
+                    self.baseline[t].update(changed[t])
+        if seq is not None:
+            d.execute("delete from dirty where seq<=?", (seq,))
         self.status = "connected"
         self.last_ok = time.time()
 
@@ -209,7 +264,7 @@ class Vault:
             self.wake.wait(5)
             ending = self.stop.is_set()
             if not ending:
-                time.sleep(0.035)
+                time.sleep(0.060)
             with self.lock:
                 self.wake.clear()
                 batch, self.pending = self.pending, []

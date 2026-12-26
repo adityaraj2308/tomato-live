@@ -75,3 +75,9 @@ Codex implemented the synthetic fleet and dashboard, replay, recovery, checkpoin
 ## Final release notes and AI usage
 
 Codex added the PostgreSQL ledger, practice lab, map, support tools and regression tests. The dashboard uses precomputed Bengaluru routes from [Project OSRM](https://project-osrm.org/) with data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) under ODbL. The simulation accelerates movement. Ordinary tracking uses distance estimates without live traffic. The browser can use an already installed LanguageModel to select a support intent. The server provides fallback classification and all order evidence.
+
+## Checking the limits
+
+The dispatch lab starts its clock before bootstrap. The 300-order run passes only with 300 unique assignments, 300 completed deliveries, no rider over capacity and elapsed time strictly below 120 seconds. Its 100 riders send GPS every five seconds. The default grouped transport sends up to 48 independent operations per HTTP envelope. Uncheck grouping for individual HTTP requests. The two-order SSE test always uses individual requests. Report each transport separately. The local benchmark uses in-process ASGI and excludes external storage latency.
+
+The lab batch endpoint is gated by ENABLE_EVAL and limited to 600 envelopes per IP per minute. It forwards only allowlisted paths and headers. Each operation checks normal JWT or payment signatures and actor budgets. The maximum request body is 64 KiB. Offers expire after 30 seconds and locations go offline at 60 seconds. The standard radius is 5 km, expanding to 8 km during surge. The payment timestamp tolerance is 300 seconds. Lab practice credentials expire after five minutes.

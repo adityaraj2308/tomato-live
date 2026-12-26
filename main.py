@@ -685,3 +685,42 @@ async def lab_pay(req: Request, u: User, x_signature: str = Header("")):
 @app.get("/api/showcase/roads", include_in_schema=False)
 async def roads():
     return FileResponse("roads.json")
+
+
+class LabCall(BaseModel):
+    path: str = Field(
+        pattern=r"^(orders(/[0-9a-f]{32}(/status)?)?|lab/payments|payments/webhook|riders/[0-9a-f]{32}/(location|offers(/[0-9a-f]{32}/accept)?))$"
+    )
+    headers: dict[
+        Literal["Authorization", "X-Signature", "Idempotency-Key", "Content-Type"],
+        Annotated[str, Field(pattern=r"^[ -~]{1,1024}$")],
+    ]
+    raw: str | None = Field(default=None, max_length=4096)
+
+
+@app.post("/api/lab/batch", tags=["Dispatch"])
+async def lab_batch(
+    request: Request,
+    calls: Annotated[list[LabCall], Field(min_length=1, max_length=48)],
+):
+    """Multiplex independent HTTP requests. Each executes its normal middleware, validation, authorization and transaction."""
+    import httpx
+
+    check(os.getenv("ENABLE_EVAL", "").lower() in ("1", "true"), "Disabled", 404)
+    host = request.client.host if request.client else "local"
+    limit(("batches", host), 600)
+    transport = httpx.ASGITransport(app=app, client=(host, 0))
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://internal"
+    ) as client:
+
+        async def invoke(call):
+            result = await client.request(
+                "GET" if call.raw is None else "POST",
+                "/api/" + call.path,
+                headers=call.headers,
+                content=call.raw,
+            )
+            return {"status": result.status_code, "body": result.json()}
+
+        return await asyncio.gather(*(invoke(c) for c in calls))

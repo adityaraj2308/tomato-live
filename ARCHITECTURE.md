@@ -61,3 +61,7 @@ The checkpoint reader captures all application tables under one SQLite read tran
 ## Ledger and acknowledgement boundary
 
 With TOMATO_VAULT enabled, the request middleware waits for confirmation of critical mutations. A background thread groups writes and sends a signed snapshot or chained row changes plus order and payment changes to tomato_commit. The worker compacts after 48 updates or 4 MB. PostgreSQL updates the revision and private relational tables atomically. SQLite remains the single live writer and spatial index. Local reads can observe pending changes. A 503 can mean an uncertain commit, so retry with the same idempotency key or check order state. GPS and worker changes between flushes may be lost on abrupt shutdown. Practice credentials expire and are excluded from restore.
+
+### Incremental recovery writes
+
+SQLite triggers record changed keys for actors, orders, payments, audit and latency inside the writer transaction. The checkpoint thread reads through a sequence number from a consistent snapshot, compares the small live queue tables and signs the changes. It clears journal entries only through the captured number after confirmation. Concurrent writes remain for the next flush. Full compaction retains the existing signed restore format. The browser can group requests into an HTTP envelope. Each operation runs independently through the FastAPI middleware and endpoints and waits for its usual confirmation.

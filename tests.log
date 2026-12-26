@@ -9,10 +9,14 @@ test_competing_offers_at_capacity (test_api.API.test_competing_offers_at_capacit
 test_dashboard_enabled (test_api.API.test_dashboard_enabled) ... ok
 test_dead_letter_retry (test_api.API.test_dead_letter_retry) ... ok
 test_duplicate_payment_parallel (test_api.API.test_duplicate_payment_parallel) ... ok
+test_grouped_calls_enforce_roles_and_limits (test_api.API.test_grouped_calls_enforce_roles_and_limits) ... ok
+test_grouped_creation_and_webhook (test_api.API.test_grouped_creation_and_webhook) ... ok
+test_incremental_writes_during_confirmation (test_api.API.test_incremental_writes_during_confirmation) ... ok
 test_keyless_practice_scope (test_api.API.test_keyless_practice_scope) ... ok
 test_last_event_id (test_api.API.test_last_event_id) ... ok
 test_ledger_atomic_request (test_api.API.test_ledger_atomic_request) ... ok
 test_no_empty_key (test_api.API.test_no_empty_key) ... ok
+test_offer_ttl_and_rider_boundary (test_api.API.test_offer_ttl_and_rider_boundary) ... ok
 test_offline_support_tracking (test_api.API.test_offline_support_tracking) ... ok
 test_openapi_routes (test_api.API.test_openapi_routes) ... ok
 test_order_history (test_api.API.test_order_history) ... ok
@@ -40,6 +44,6 @@ test_vault_integrity (test_api.API.test_vault_integrity) ... ok
 test_vault_restore (test_api.API.test_vault_restore) ... ok
 
 ----------------------------------------------------------------------
-Ran 40 tests in 3.984s
+Ran 44 tests in 3.974s
 
 OK
