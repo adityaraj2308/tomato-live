@@ -57,3 +57,7 @@ One worker takes a savepoint per job. A failing dispatch rolls back the partial 
 A bounded replay cache stores committed snapshots for SSE resume. Per-subscriber wakeups still coalesce. The dashboard uses a separate synthetic customer, rider and restaurant group with server-side credentials. Only synthetic order records are available from the public showcase endpoints.
 
 The checkpoint reader captures all application tables under one SQLite read transaction, omits the public showcase and signs the compressed JSON. A restricted PostgreSQL function checks the server credential and compares the expected revision before changing the checkpoint. Restore verifies the signature, refuses to overwrite existing actors, and rebuilds the spatial index. A pause or network outage increases the recovery window.
+
+## Ledger and acknowledgement boundary
+
+With TOMATO_VAULT enabled, the request middleware waits for confirmation of critical mutations. A background thread groups writes and sends a signed snapshot plus order and payment changes to tomato_commit. PostgreSQL updates the revision and private relational tables atomically. SQLite remains the single live writer and spatial index. Local reads can observe pending changes. A 503 can mean an uncertain commit, so retry with the same idempotency key or check order state. GPS and worker changes between flushes may be lost on abrupt shutdown. Practice credentials expire and are excluded from restore.

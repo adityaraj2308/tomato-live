@@ -4,7 +4,7 @@
 
 **Live result.** 300 orders delivered with 100 moving riders in 79.4 seconds on a warm free instance. The browser runner observed zero duplicate assignments and a peak load of two. See the verification report for methodology and limits.
 
-**Try it in a minute.** Open the dispatch lab, enter the evaluation webhook key from the brief and select **Track two orders**. The browser signs synthetic payments locally using Web Crypto. It tests idempotency, payment enforcement, a forged signature, a replay, duplicate acceptance, routing and authenticated SSE. The 300-order option drives real HTTP traffic. Only run it against your own evaluation instance.
+**Try it in a minute.** Open the dispatch lab, select **Track two orders**. Default runs use short-lived practice credentials scoped to the new customer. For official webhook testing enter the evaluation key under advanced settings. The browser signs synthetic payments locally using Web Crypto. It tests idempotency, payment enforcement, a forged signature, a replay, duplicate acceptance, routing and authenticated SSE. The 300-order option drives real HTTP traffic. Only run it against your own evaluation instance.
 
 A single-city delivery API with an asynchronous dispatch queue, signed mock payments and authenticated live tracking. Interactive API at [/docs](http://localhost:8000/docs). The root opens the fleet dashboard. See [architecture](ARCHITECTURE.md) for invariants and trade-offs.
 
@@ -58,7 +58,7 @@ Codex also implemented the route planner, surge policy, event-driven tracking, o
 
 ## Operations dashboard and simulator
 
-Open / for a schematic map with pan, zoom and selectable routes, order timeline, riders, analytics and support. Public data comes from a shared synthetic fleet. Its six riders use isolated dispatch candidates and never compete for evaluator orders. No privileged token is sent to the browser. The dashboard polls every two seconds. Customer tracking at /api/orders/{id}/track streams SSE. /demo runs a separate, signed browser simulation using the key in the brief. /docs remains public.
+Open / for a street map with schematic fallback, dark mode with pan, zoom and selectable routes, order timeline, riders, analytics and support. Public data comes from a shared synthetic fleet. Its six riders use isolated dispatch candidates and never compete for evaluator orders. No privileged token is sent to the browser. The dashboard polls every two seconds. Customer tracking at /api/orders/{id}/track streams SSE. /demo runs a separate, signed browser simulation using the key in the brief. /docs remains public.
 
 ## Recovery and monitoring
 
@@ -66,8 +66,12 @@ Open / for a schematic map with pan, zoom and selectable routes, order timeline,
 - A stale rider before pickup loses access and the order returns to the queue. After pickup, retain custody and hide stale GPS. Each dispatch failure backs off for 1, 2, 4 and 8 seconds. On the fifth exception, an admin can review dead_letters via /api/admin/dispatch and POST /api/admin/retry/{id}. Lack of riders is a normal retry.
 - Assignment latency percentiles use nearest rank on recent samples. The public view measures only its own last 80 orders. Server logs include a request ID, path template, status and timing for slow requests, acceptances and errors. Request bodies are capped at 64 KiB.
 - SSE clients can supply Last-Event-ID. Up to 64 snapshots per order and 2,048 order histories stay in memory. Older cursors and process changes fall back to the current snapshot.
-- Optional TOMATO_VAULT format is https://PROJECT.supabase.co|PUBLISHABLE_KEY|RANDOM_SERVER_PASSPHRASE. In a dedicated PostgreSQL project install checkpoint.sql after replacing the placeholder with the hex SHA256 digest of a private random passphrase. Do not commit actual credentials. Use a fresh DB_PATH for each ephemeral host startup. Check /health for storage and revision. PostgreSQL stores signed, compressed state. SQLite remains the live transactional database. The showcase is excluded.
-- Run only one writer. A separate thread snapshots every 10 seconds and on normal shutdown. Abrupt termination can lose unflushed changes. Revision conflicts stop writes to the checkpoint until the stale instance is replaced. A full vault outage can block cold start. This design has a 12 MB encoded checkpoint limit and is intended for evaluation, not long-term archival.
+- Optional TOMATO_VAULT format is https://PROJECT.supabase.co|PUBLISHABLE_KEY|RANDOM_SERVER_PASSPHRASE. In a dedicated PostgreSQL project install checkpoint.sql after replacing the placeholder with the hex SHA256 digest of a private random passphrase. Then run ledger.sql in the same project. Do not commit actual credentials. Use a fresh DB_PATH for each ephemeral host startup. Check /health for storage and revision. PostgreSQL stores signed, compressed state. SQLite remains the live transactional database. The showcase is excluded.
+- Run only one writer. A separate thread snapshots every five seconds for background activity, on critical requests and on normal shutdown. Abrupt termination can lose unflushed changes. Revision conflicts stop writes to the checkpoint until the stale instance is replaced. A full vault outage can block cold start. This design has a 12 MB encoded checkpoint limit and is intended for evaluation, not long-term archival.
 - CI definition in .github/workflows/verify.yml runs integration tests, the ASGI benchmark and a Docker build. Local checks use an isolated database and explicitly disable the remote vault.
 
 Codex implemented the synthetic fleet and dashboard, replay, recovery, checkpoint integration, operational monitoring and additional tests. The earlier public benchmark in VERIFICATION.md identifies its exact release.
+
+## Final release notes and AI usage
+
+Codex added the PostgreSQL ledger, practice lab, map, support tools and regression tests. The dashboard uses precomputed Bengaluru routes from [Project OSRM](https://project-osrm.org/) with data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) under ODbL. The simulation accelerates movement. Ordinary tracking uses distance estimates without live traffic. The browser can use an already installed LanguageModel to select a support intent. The server provides fallback classification and all order evidence.

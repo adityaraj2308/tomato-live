@@ -14,14 +14,50 @@ class Guard:
         start = time.monotonic()
         rid = uuid.uuid4().hex
 
+        rejected = False
+
         async def respond(message):
+            nonlocal rejected
+            if rejected:
+                return
             if message["type"] == "http.response.start":
+                path = scope["path"]
+                critical = path.startswith("/api/orders") or path.endswith(
+                    (
+                        "/accept",
+                        "/webhook",
+                        "/payments",
+                        "/actors",
+                        "/lab/start",
+                        "/lab/start/",
+                    )
+                )
+                if (
+                    scope["method"] == "POST"
+                    and critical
+                    and message["status"] < 300
+                    and (scope.get("client") or [""])[0] != "showcase"
+                ):
+                    vault = scope["app"].state.vault
+                    if not await vault.confirmed():
+                        rejected = True
+                        error = JSONResponse(
+                            {
+                                "error": {
+                                    "code": 503,
+                                    "message": "Storage confirmation unavailable. Check current state before retrying.",
+                                }
+                            },
+                            503,
+                            headers={"X-Request-ID": rid},
+                        )
+                        return await error(scope, receive, send)
                 message["headers"].extend(
                     [
                         (b"x-request-id", rid.encode()),
                         (b"x-content-type-options", b"nosniff"),
                         (b"x-frame-options", b"DENY"),
-                        (b"referrer-policy", b"no-referrer"),
+                        (b"referrer-policy", b"strict-origin-when-cross-origin"),
                         (b"cache-control", b"no-store"),
                     ]
                 )

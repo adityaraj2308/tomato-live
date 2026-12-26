@@ -1,6 +1,7 @@
 test_actor_hook_off (test_api.API.test_actor_hook_off) ... ok
 test_backoff (test_api.API.test_backoff) ... ok
 test_bad_token (test_api.API.test_bad_token) ... ok
+test_batch_confirmation (test_api.API.test_batch_confirmation) ... ok
 test_body_budget (test_api.API.test_body_budget) ... ok
 test_bounded_replay (test_api.API.test_bounded_replay) ... ok
 test_capacity_database_guard (test_api.API.test_capacity_database_guard) ... ok
@@ -8,7 +9,9 @@ test_competing_offers_at_capacity (test_api.API.test_competing_offers_at_capacit
 test_dashboard_enabled (test_api.API.test_dashboard_enabled) ... ok
 test_dead_letter_retry (test_api.API.test_dead_letter_retry) ... ok
 test_duplicate_payment_parallel (test_api.API.test_duplicate_payment_parallel) ... ok
+test_keyless_practice_scope (test_api.API.test_keyless_practice_scope) ... ok
 test_last_event_id (test_api.API.test_last_event_id) ... ok
+test_ledger_atomic_request (test_api.API.test_ledger_atomic_request) ... ok
 test_no_empty_key (test_api.API.test_no_empty_key) ... ok
 test_offline_support_tracking (test_api.API.test_offline_support_tracking) ... ok
 test_openapi_routes (test_api.API.test_openapi_routes) ... ok
@@ -16,15 +19,19 @@ test_order_history (test_api.API.test_order_history) ... ok
 test_payment_roles_and_keys (test_api.API.test_payment_roles_and_keys) ... ok
 test_percentiles (test_api.API.test_percentiles) ... ok
 test_private_history (test_api.API.test_private_history) ... ok
+test_public_lab_disabled (test_api.API.test_public_lab_disabled) ... ok
 test_race (test_api.API.test_race) ... ok
+test_real_roads (test_api.API.test_real_roads) ... ok
 test_recovery_after_pickup (test_api.API.test_recovery_after_pickup) ... ok
 test_recovery_before_pickup (test_api.API.test_recovery_before_pickup) ... ok
 test_route_batch_and_privacy (test_api.API.test_route_batch_and_privacy) ... ok
 test_sandbox_dispatch_isolation (test_api.API.test_sandbox_dispatch_isolation) ... ok
 test_sandbox_support_privacy (test_api.API.test_sandbox_support_privacy) ... ok
 test_security_headers (test_api.API.test_security_headers) ... ok
+test_storage_failure_is_not_success (test_api.API.test_storage_failure_is_not_success) ... ok
 test_stream_push_and_cleanup (test_api.API.test_stream_push_and_cleanup) ... ok
 test_support_dispatch_evidence (test_api.API.test_support_dispatch_evidence) ... ok
+test_support_history_and_receipt (test_api.API.test_support_history_and_receipt) ... ok
 test_surge_and_admin (test_api.API.test_surge_and_admin) ... ok
 test_timeout (test_api.API.test_timeout) ... ok
 test_unknown_order (test_api.API.test_unknown_order) ... ok
@@ -33,6 +40,6 @@ test_vault_integrity (test_api.API.test_vault_integrity) ... ok
 test_vault_restore (test_api.API.test_vault_restore) ... ok
 
 ----------------------------------------------------------------------
-Ran 33 tests in 3.751s
+Ran 40 tests in 3.697s
 
 OK

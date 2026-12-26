@@ -473,3 +473,129 @@ class API(unittest.TestCase):
         assert self.accept(self.r, self.offer(self.r)) == 200
         with self.assertRaises(sqlite3.IntegrityError):
             db.execute("update orders set rider_id=? where id=?", (self.s["id"], oid))
+
+    def test_keyless_practice_scope(self):
+        group = self.c.post(
+            "/api/lab/start",
+            json=dict(
+                near=point, riders=1, customers=1, restaurants=1, rider_capacity=2
+            ),
+        ).json()
+        customer = group["customers"][0]
+        auth = headers(customer)
+        own = self.c.post(
+            "/api/orders",
+            json=dict(restaurant_id=group["restaurants"][0]["id"], total=10),
+            headers={**auth, "Idempotency-Key": "test"},
+        ).json()["id"]
+
+        def send(oid, path="/api/lab/payments"):
+            t = str(int(time.time()))
+            raw = json.dumps(
+                dict(
+                    id="lab-event",
+                    type="payment.succeeded",
+                    data=dict(order_id=oid, amount=10),
+                )
+            ).encode()
+            sig = hmac.digest(
+                group["practice_key"].encode(), t.encode() + b"." + raw, "sha256"
+            ).hex()
+            return self.c.post(
+                path, content=raw, headers={**auth, "X-Signature": f"t={t},v1={sig}"}
+            ).status_code
+
+        assert send(self.create().json()["id"]) == 403
+        assert send(own, "/api/payments/webhook") == 401
+        assert send(own) == 200
+        assert send(own) == 409
+        db.execute(
+            "update lab_customers set expires=0 where customer=?", (customer["id"],)
+        )
+        assert send(own) == 403
+
+    def test_storage_failure_is_not_success(self):
+        from unittest.mock import AsyncMock, patch
+
+        with patch.object(app.state.vault, "confirmed", AsyncMock(return_value=False)):
+            assert self.create().status_code == 503
+        assert self.create().status_code == 201
+        assert db.execute("select count(*) from orders").fetchone()[0] == 1
+
+    def test_ledger_atomic_request(self):
+        from vault import Vault
+        from unittest.mock import Mock
+
+        v = Vault()
+        v.key = "test"
+        v.rpc = Mock(return_value={"revision": 1})
+        oid = self.create().json()["id"]
+        assert self.pay(oid) == 200
+        v.flush(db)
+        batch = v.rpc.call_args.kwargs
+        assert batch["changes"][0][0] == oid
+        assert batch["changes"][0][5] == 1 and batch["receipts"] == [[oid, oid]]
+        v.flush(db)
+        assert v.rpc.call_count == 1
+
+    def test_real_roads(self):
+        from showcase import roads, interpolate
+
+        for i in range(6):
+            for a, b in [(i, i + 6), (i + 12, i)] + [(j + 6, i) for j in range(6)]:
+                route = roads[f"{a}-{b}"]
+                assert route["meters"] > 0
+                assert interpolate(route, 0) == route["points"][0]
+                assert interpolate(route, 1) == route["points"][-1]
+
+    def test_support_history_and_receipt(self):
+        oid = self.ready("ask")
+
+        def ask(question):
+            return self.c.post(
+                "/api/support/ask",
+                headers=headers(self.b),
+                json={"order_id": oid, "question": question},
+            ).json()
+
+        assert "Payment confirmed" in ask("Did I pay?")["answer"]
+        assert "PAID" in ask("show me the timeline")["answer"]
+
+    def test_public_lab_disabled(self):
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {"ENABLE_EVAL": "false"}):
+            assert (
+                self.c.post(
+                    "/api/lab/start",
+                    json=dict(
+                        near=point,
+                        riders=1,
+                        customers=1,
+                        restaurants=1,
+                        rider_capacity=2,
+                    ),
+                ).status_code
+                == 404
+            )
+
+    def test_batch_confirmation(self):
+        from vault import Vault
+        from unittest.mock import Mock
+        import threading
+
+        async def run():
+            v = Vault()
+            v.config = "configured"
+            v.key = "test"
+            v.client = Mock()
+            v.rpc = Mock(return_value={"revision": 1})
+            v.thread = threading.Thread(target=v.loop, daemon=True)
+            v.thread.start()
+            try:
+                assert all(await asyncio.gather(*[v.confirmed() for _ in range(8)]))
+                assert v.rpc.call_count == 1
+            finally:
+                v.close()
+
+        asyncio.run(run())

@@ -31,25 +31,53 @@ h1,h2,h3,p{margin:0}h1{font-size:30px;letter-spacing:-1.15px;line-height:1.2}h2{
 @media(max-width:1130px){aside{width:74px;padding:22px 10px}.brand{margin:0 auto 28px}.brand span,.brand em,aside a span,.cap{display:none}nav a,aside footer a{justify-content:center}main{margin-left:74px;padding:24px 20px}.grid{grid-template-columns:minmax(0,1fr) 285px}.stat{padding:14px}.stats{gap:10px}}
 @media(max-width:850px){.grid{grid-template-columns:1fr}.stats{grid-template-columns:1fr 1fr}.head{flex-wrap:wrap}.map{min-height:420px}#field{min-height:315px}header.row{flex-wrap:wrap}.tools input{max-width:150px}}
 @media(max-width:620px){aside{position:static;width:100%;padding:12px 14px 6px;border-bottom:1px solid var(--line)}.brand{margin:0 0 9px}.brand span,.brand em,aside a span{display:inline}nav{display:flex;overflow:auto}nav a{white-space:nowrap;font-size:12px;padding:9px;gap:6px}aside footer{display:none}main{margin:0;padding:19px 12px}h1{font-size:25px}.stat{padding:12px}.stat span{font-size:12px}.stat strong{font-size:26px}.tile{width:28px;height:28px;border-radius:8px}.tile svg.ico{width:17px}.stats{margin:16px 0}.head{padding:13px}.legend{gap:10px;padding:12px}.tools{gap:6px}.map{min-height:360px}#field{min-height:260px}.panel{padding:15px}.btn,select,input{padding:8px}.stat small{font-size:11px}#clock{display:none}}
+#streets,#streets>div,#streets>svg{position:absolute;inset:0;width:100%;height:100%;overflow:hidden}
+#streets img{position:absolute;top:0;left:0;filter:saturate(.62) brightness(1.025)}
+.mark{cursor:pointer;filter:drop-shadow(0 1px 2px #0004)}
+#credit{position:absolute;bottom:0;left:0;font-size:10px;background:#fffffff0;color:#34445a;padding:3px 7px}
+#mode{position:absolute;right:12px;top:12px;font-size:12px}
+#theme{padding:8px 12px}
+body.dark{background:#101620;color:#edf2fb;--muted:#adb9ce;--line:#354252;--red:#f15a4a}
+.dark aside,.dark .card,.dark .btn:not(.primary),.dark input,.dark select,.dark #zoom button,.dark #layers{background:#192330;color:#e3eafa;border-color:var(--line)}
+.dark .step,.dark nav a,.dark .stat span,.dark .legend,.dark .step.finished,.dark .step.current,.dark aside footer a,.dark .foot{color:#c3cfe1}
+.dark nav a.active,.dark .eta,.dark tr.chosen,.dark .bubble.mine{color:#ffb2a7;background:#482925}
+.dark th,.dark tbody tr:hover,.dark nav a:hover,.dark .bubble{background:#243143;color:#e1e8f8}
+.dark .scroll td,.dark th{border-color:var(--line)}
+.dark #streets img{filter:invert(1) hue-rotate(176deg) brightness(1.34) saturate(.55)}
+.dark .cap{color:#b6c4d9}
+#guide{margin-top:18px;padding:18px 22px}
+#guide summary{font-weight:650;cursor:pointer}
+#guide ol{padding-left:19px;line-height:1.85}
+@media(max-width:620px){#field{min-height:310px}.tools{gap:5px}#theme{font-size:12px}.head .tools{flex-wrap:wrap}#support select{max-width:175px}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
 </style></head><body>
 <aside><a href="#dispatch" class="brand" aria-label="Tomato Live home"><svg width="33" height="34" viewBox="0 0 40 40"><path fill="#e73b2e" d="M19 9C-2 3-5 34 16 38c17 4 27-18 17-26-4-4-8-4-14-3"/><path fill="#19764d" d="M19 10Q9 13 6 5q9 0 13 3Q17 3 22 0l2 1-2 7Q28 3 34 6q-4 6-12 5l3 6-6-5-6 4Z"/><path fill="none" stroke="white" stroke-width="3" stroke-linecap="round" d="M8 23q-1-5 3-7"/></svg><span>tomato</span><em>Live</em></a>
 <div class="cap">Operations</div><nav id="nav"></nav><footer><a href="/docs" title="API documentation" data-icon="code"><span>API docs ↗</span></a><a href="https://github.com/adityaraj2308/tomato-live" title="GitHub" data-icon="git"><span>GitHub ↗</span></a></footer></aside>
-<main><header class="row"><div><h1 id="title">Live dispatch</h1><p> Bengaluru · Simulated fleet on the live API </p></div><div class="tools"><small id="clock"></small><span class="pill amber" id="connected">Connecting</span><a class="btn" href="/docs" data-icon="code">API docs</a><a href="/demo" class="btn primary" data-icon="play">Simulation</a></div></header>
+<main><header class="row"><div><h1 id="title">Live dispatch</h1><p> Bengaluru · Simulated fleet on the live API </p></div><div class="tools"><small id="clock"></small><button class="btn" id="theme" aria-label="Switch color theme">Dark</button><span class="pill amber" id="connected">Connecting</span><a class="btn" href="/docs" data-icon="code">API docs</a><a href="/demo" class="btn primary" data-icon="play">Simulation</a></div></header>
 <div hidden id="notice" role="alert"></div><div class="stats" id="stats"></div>
 <div class="grid" id="dispatch">
 <section class="card map"><div class="head row"><h2>Fleet map</h2><span class="muted" id="maplabel">Loading positions…</span></div>
 <div id="field"><svg id="city" viewBox="0 0 900 500" preserveAspectRatio="xMidYMid meet" aria-label="Schematic delivery map"><g id="world"><g id="land"></g><g id="routes"></g><g id="pins"></g></g></svg>
-<button id="layers" data-icon="layers">All routes</button><div id="zoom"><button aria-label="Zoom in" id="plus">+</button><button aria-label="Zoom out" id="minus">−</button><button aria-label="Reset view" id="reset">⌖</button></div></div>
-<div class="legend"><span><i class="dot" style="--clr:#e34234"></i>Rider</span><span><i class="dot" style="--clr:#25314a"></i>Restaurant</span><span><i class="dot" style="--clr:#3469cc"></i>Drop-off</span><small style="margin-left:auto">Schematic map</small></div></section>
+<button id="mode" class="btn">Street map</button><a id="credit" hidden href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors · OSRM</a><button id="layers" data-icon="layers">All routes</button><div id="zoom"><button aria-label="Zoom in" id="plus">+</button><button aria-label="Zoom out" id="minus">−</button><button aria-label="Reset view" id="reset">⌖</button></div></div>
+<div class="legend"><span><i class="dot" style="--clr:#e34234"></i>Rider</span><span><i class="dot" style="--clr:#25314a"></i>Restaurant</span><span><i class="dot" style="--clr:#3469cc"></i>Drop-off</span><small style="margin-left:auto">Road estimates · accelerated</small></div></section>
 <section class="card"><div class="head row"><h2>Order tracking</h2><span id="oid" class="id"></span></div><div id="details" class="detail">Waiting for the first order…</div></section></div>
 <section class="card panel" id="analytics" hidden><h2>Ready to assignment</h2><p class="muted">Most recent 30 assignments · seconds per order, oldest first</p><div class="chart" id="bars"></div><div class="tools spaced" id="percentiles"></div></section>
-<section class="card panel" id="support" hidden><div class="row"><h2>Order support</h2><select id="which" aria-label="Order"></select></div><p class="muted">Answers use the selected order’s recorded status, dispatch activity and GPS.</p><div id="chat" aria-live="polite"></div><div class="tools"><button class="btn" data-q="Where is my order?">Where is my order?</button><button class="btn" data-q="Why is it late?">Why is it late?</button></div><form id="ask" class="row spaced"><input id="question" maxlength="500" required placeholder="Ask about this order…" aria-label="Question"><button class="btn primary">Send</button></form></section>
+<section class="card panel" id="support" hidden><div class="row"><h2>Order support</h2><select id="which" aria-label="Order"></select></div><p class="muted">Answers use the selected order’s recorded status, dispatch activity and GPS.</p><div id="chat" aria-live="polite"></div><div class="tools"><button class="btn" data-q="Where is my order?">Where is my order?</button><button class="btn" data-q="Why is it late?">Why is it late?</button><button class="btn" data-q="Show my order history">Order history</button><button class="btn" data-q="Was my payment successful?">Payment</button></div><form id="ask" class="row spaced"><input id="question" maxlength="500" required placeholder="Ask about this order…" aria-label="Question"><button class="btn primary">Send</button></form></section>
 <section class="card list" id="table"><div class="head row"><h2 id="tabletitle">Orders</h2><div class="tools"><input type="search" id="search" placeholder="Search orders or riders" aria-label="Search"><select id="filter" aria-label="Filter orders"><option value="">All statuses</option><option value="active">Active</option><option value="ACCEPTED">Preparing</option><option value="READY">Ready</option><option value="PICKED_UP">In transit</option><option value="DELIVERED">Delivered</option></select></div></div>
 <div class="scroll"><table><thead id="thead"></thead><tbody id="rows"></tbody></table></div><div id="empty" class="panel muted" hidden>No matching records</div></section>
-<p class="foot">Showing up to 80 simulated orders · Updates every 2 seconds · <a href="/docs">OpenAPI ↗</a></p></main>
-<script>
+<details class="card" id="guide"><summary>How dispatch works</summary>
+<ol><li>A signed payment unlocks restaurant acceptance. Marking an order ready also queues it.</li><li>The worker offers it to the nearest eligible rider for 30 seconds. One transaction checks availability and capacity.</li><li>Rider pings update the spatial index. Customers receive status and ETA over SSE.</li><li>The payment and order ledger is committed to PostgreSQL. The map uses a separate synthetic fleet.</li></ol>
+<a class="btn" href="https://github.com/adityaraj2308/tomato-live/blob/main/ARCHITECTURE.md">Read the architecture guide ↗</a></details><p class="foot">Showing up to 80 simulated orders · Updates every 2 seconds · <a href="/docs">OpenAPI ↗</a></p></main>
+<script src="/streets.js"></script><script>
 const $=id=>document.getElementById(id)
 const paths={grid:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',map:'M3 5l6-2 6 3 6-2v15l-6 2-6-3-6 2z M9 3v15 M15 6v15',box:'M3 7l9-5 9 5v10l-9 5-9-5z M3 7l9 5 9-5 M12 12v10 M8 4l9 5',bike:'M8 17a3 3 0 1 1-6 0 3 3 0 0 1 6 0 M22 17a3 3 0 1 1-6 0 3 3 0 0 1 6 0 M5 17l5-8h6l-5 8H5 M19 17L15 5h-3 M7 8h4',chart:'M3 3v18h18 M7 16v-4 M12 16V6 M17 16V9',chat:'M4 18Q2 17 2 12V8Q2 4 7 4h10q5 0 5 5v4q0 5-5 5h-6l-6 4v-4z M7 9h10 M7 13h6',code:'M7 7l-5 5 5 5 M17 7l5 5-5 5 M14 4l-4 16',git:'M6 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6 M6 16a3 3 0 1 0 0 6 3 3 0 0 0 0-6 M6 8v8 M18 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6 M18 8q0 6-12 6',play:'M6 3l14 9-14 9z',layers:'M12 3l10 5-10 5L2 8z M2 12l10 5 10-5 M2 16l10 5 10-5',time:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M12 6v6l4 2',check:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M7 12l3 3 7-7',shop:'M3 10l2-6h14l2 6M4 11v9h16v-9M9 20v-6h6v6M3 10q3 5 6 0 3 5 6 0 3 5 6 0',home:'M3 11l9-8 9 8v10h-7v-7h-4v7H3z'}
+window.tomatoIcons=paths
+function theme(dark){
+ document.body.classList.toggle('dark',dark)
+ $('theme').textContent=dark?'Light':'Dark'
+}
+try{theme(localStorage.getItem("theme")==="dark")}catch{}
+$('theme').onclick=()=>{theme(!document.body.classList.contains('dark'));try{localStorage.setItem('theme',document.body.classList.contains('dark')?'dark':'light')}catch{}}
 const icon=k=>'<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[k]+'"/></svg>'
 const pages={dispatch:['map','Live dispatch'],orders:['box','Orders'],riders:['bike','Riders'],analytics:['chart','Analytics'],support:['chat','AI support']}
 $('nav').innerHTML=Object.entries(pages).map(([id,[k,t]])=>'<a title="'+t+'" href="#'+id+'">'+icon(k)+'<span>'+t+'</span></a>').join('')
@@ -69,6 +97,7 @@ function drawCity(){
 }
 drawCity()
 function map(o){
+ if(typeof street!=="undefined")street.update(state.orders,state.riders,o,all)
  let pins='',routes=''
  function pin([x,y],k,id,color,r=16){
  pins+='<g transform="translate('+x+' '+y+')" data-id="'+id+'"><circle r="'+r+'" fill="'+color+'" stroke="#fff" stroke-width="3" filter="url(#shadow)"/><path transform="translate(-10 -10) scale(.83)" d="'+paths[k]+'" fill="none" stroke="white" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/></g>'}
@@ -89,7 +118,7 @@ function map(o){
  $('maplabel').textContent=state.orders.filter(x=>x.status==='PICKED_UP').length+' in transit'
 }
 function transform(){$('world').setAttribute('transform','translate('+(450+dx)+' '+(250+dy)+') scale('+scale+') translate(-450 -250)')}
-$('plus').onclick=()=>{scale=Math.min(3,scale+.25);transform()};$('minus').onclick=()=>{scale=Math.max(.65,scale-.25);transform()};$('reset').onclick=()=>{scale=1;dx=dy=0;transform()}
+$('plus').onclick=()=>{if(typeof street!=='undefined'&&street.change(1))return;scale=Math.min(3,scale+.25);transform()};$('minus').onclick=()=>{if(typeof street!=='undefined'&&street.change(-1))return;scale=Math.max(.65,scale-.25);transform()};$('reset').onclick=()=>{if(typeof street!=='undefined'&&street.change(0))return;scale=1;dx=dy=0;transform()}
 $('layers').onclick=()=>{all=!all;$('layers').innerHTML=icon('layers')+(all?' Selected route':' All routes');render()}
 $('field').onpointerdown=e=>{if(e.target.closest('button,[data-id]'))return;drag=[e.clientX,e.clientY,dx,dy];$('field').setPointerCapture(e.pointerId)}
 $('field').onpointermove=e=>{if(!drag)return;let f=1/$('city').getScreenCTM().a;dx=drag[2]+(e.clientX-drag[0])*f;dy=drag[3]+(e.clientY-drag[1])*f;transform()}
@@ -133,10 +162,23 @@ $('which').onchange=()=>{selected=$('which').value;$('chat').replaceChildren()}
 document.addEventListener('click',e=>{let el=e.target.closest('[data-id]');if(el){selected=el.dataset.id;$('chat').replaceChildren();if(page!=='dispatch')location.hash='dispatch';render();scrollTo(0,0)}
  let q=e.target.closest('[data-q]');if(q)ask(q.dataset.q)})
 function bubble(t,mine=false){let d=document.createElement('div');d.className='bubble'+(mine?' mine':'');d.textContent=t;$('chat').append(d);$('chat').scrollTop=$('chat').scrollHeight}
+async function chooseTool(question){
+ if(!window.LanguageModel)return null
+ try{
+  if(await LanguageModel.availability()!=='available')return null
+  const model=await LanguageModel.create()
+  try{
+   const tools=['timeline','payment','track','delay']
+   const result=await model.prompt('Choose one order support tool for this question. Return just the tool name. '+JSON.stringify(question),{responseConstraint:{type:'string',enum:tools}})
+   const name=result.trim().replaceAll('"','')
+   return tools.includes(name)?name:null
+  }finally{model.destroy()}
+ }catch{return null}
+}
 async function ask(question){
  let order_id=$('which').value;if(!order_id||!question.trim())return
  bubble(question,true);$('question').value=''
- try{let res=await fetch('/api/showcase/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({order_id,question})});let x=await res.json();if(order_id===$('which').value)bubble(x.answer?.replace(order_id,'#'+order_id.slice(0,6).toUpperCase())||x.error.message)}catch{bubble('Connection interrupted. Please retry.')}}
+ try{let tool=await Promise.race([chooseTool(question),new Promise(resolve=>setTimeout(()=>resolve(null),2500))]);let res=await fetch('/api/showcase/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({order_id,question,tool})});let x=await res.json();if(order_id===$('which').value)bubble(x.answer?.replace(order_id,'#'+order_id.slice(0,6).toUpperCase())||x.error.message)}catch{bubble('Connection interrupted. Please retry.')}}
 $('ask').onsubmit=e=>{e.preventDefault();ask($('question').value)}
 async function poll(){
  try{if(!document.hidden){let res=await fetch('/api/showcase',{signal:AbortSignal.timeout(8000)});if(!res.ok)throw Error()

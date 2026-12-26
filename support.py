@@ -17,6 +17,11 @@ vocab = set().union(*counts.values())
 
 
 def intent(q):
+    terms = set(words(q))
+    if terms & {"timeline", "history", "events", "updates"}:
+        return "timeline"
+    if terms & {"pay", "payment", "paid", "charged", "transaction"}:
+        return "payment"
     tokens = [w for w in words(q) if w in vocab]
     return max(
         counts,
@@ -46,8 +51,8 @@ def classify_delay(o, data):
     return "IN_TRANSIT", "Delivery is underway."
 
 
-def answer(q, get_order, get_tracking, dispatch_facts):
-    route = intent(q)
+def answer(q, get_order, get_tracking, dispatch_facts, tool=None):
+    route = tool or intent(q)
     o = get_order()
     data = get_tracking(o)
     reason, detail = classify_delay(o, data)

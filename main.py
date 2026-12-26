@@ -48,7 +48,7 @@ async def lifespan(app):
 
 app = FastAPI(
     title="Tomato Live",
-    version="3.0",
+    version="4.0",
     description="Live order dispatch  |  [Run the interactive delivery demo](/demo)  |  [Walkthrough](https://github.com/adityaraj2308/tomato-live#readme)",
     lifespan=lifespan,
 )
@@ -266,6 +266,8 @@ def snapshot(o):
                 eta_seconds=stop["eta_seconds"],
                 batched=journey["batched"],
             )
+    if o["id"] in fleet.trips and data["location"]:
+        data["eta_seconds"] = fleet.trips[o["id"]][2]
     return data
 
 
@@ -380,6 +382,10 @@ class Event(BaseModel):
     },
 )
 async def pay(req: Request, x_signature: str = Header("")):
+    return await verify_payment(req, x_signature, webhook)
+
+
+async def verify_payment(req, x_signature, key, customer=None):
     raw = await req.body()
     import re
 
@@ -389,7 +395,7 @@ async def pay(req: Request, x_signature: str = Header("")):
         and abs(time.time() - int(m[1])) <= 300
         and hmac.compare_digest(
             m[2].lower(),
-            hmac.digest(webhook, m[1].encode() + b"." + raw, "sha256").hex(),
+            hmac.digest(key, m[1].encode() + b"." + raw, "sha256").hex(),
         ),
         "Invalid signature",
         401,
@@ -401,6 +407,9 @@ async def pay(req: Request, x_signature: str = Header("")):
     with transaction():
         o = one("select * from orders where id=?", e.data.order_id)
         check(o, "Unknown order", 404)
+        if customer:
+            check(customer == o["customer_id"])
+            e.id = "lab-" + customer + "-" + e.id
         check(
             o["status"] == "PLACED"
             and not o["paid"]
@@ -518,7 +527,13 @@ async def track(id: str, u: User, last_event_id: str | None = Header(None)):
     )
 
 
+@app.get("/streets.js", include_in_schema=False)
+async def street_script():
+    return FileResponse("streets.js", media_type="application/javascript")
+
+
 class Ask(BaseModel):
+    tool: Literal["timeline", "payment", "track", "delay"] | None = None
     order_id: str
     question: str = Field(
         min_length=1,
@@ -542,7 +557,29 @@ async def ask(b: Ask, u: User):
             attempts=one("select count(*) from attempts where order_id=?", oid)[0],
         )
 
-    return answer(b.question, lambda: order(b.order_id, u), snapshot, dispatch_facts)
+    result = answer(
+        b.question, lambda: order(b.order_id, u), snapshot, dispatch_facts, b.tool
+    )
+    if result["intent"] == "timeline":
+        events = (await history(b.order_id, u))["events"]
+        result["tool_calls"].append("get_history")
+        result["evidence"]["timeline"] = events[-8:]
+        result["answer"] = (
+            "Order " + b.order_id + " · " + " → ".join(e["kind"] for e in events[-8:])
+        )
+    elif result["intent"] == "payment":
+        paid = one("select 1 from payments where order_id=?", b.order_id)
+        result["tool_calls"].append("check_payment")
+        result["answer"] = (
+            "Order "
+            + b.order_id
+            + (
+                ". Payment confirmed."
+                if paid
+                else ". Payment is awaiting confirmation."
+            )
+        )
+    return result
 
 
 def percentiles(values):
@@ -598,3 +635,53 @@ async def public_help(b: Ask, request: Request):
         404,
     )
     return await ask(b, {"sub": fleet.customer["id"], "role": "customer"})
+
+
+def practice_key(customer):
+    return hmac.digest(
+        secret.encode(), ("lab-payment:" + customer).encode(), "sha256"
+    ).hex()
+
+
+@app.post("/api/lab/start", include_in_schema=False)
+async def lab_start(request: Request, s: Seed):
+    check(
+        s.riders in (1, 100)
+        and s.restaurants == s.customers == 1
+        and s.rider_capacity == 2,
+        "Unknown simulation",
+        422,
+    )
+    limit(("lab", request.client.host if request.client else "local"), 6)
+    group = await seed(s, request)
+    buyer = group["customers"][0]
+    db.execute(
+        "insert into lab_customers values(?,?)", (buyer["id"], time.time() + 300)
+    )
+    group["practice_key"] = practice_key(buyer["id"])
+    return group
+
+
+@app.post("/api/lab/payments", include_in_schema=False)
+async def lab_pay(req: Request, u: User, x_signature: str = Header("")):
+    check(
+        os.getenv("ENABLE_EVAL", "").lower() in ("1", "true")
+        and u["role"] == "customer"
+    )
+    check(
+        one(
+            "select 1 from lab_customers where customer=? and expires>?",
+            u["sub"],
+            time.time(),
+        ),
+        "Practice session expired",
+        403,
+    )
+    return await verify_payment(
+        req, x_signature, practice_key(u["sub"]).encode(), u["sub"]
+    )
+
+
+@app.get("/api/showcase/roads", include_in_schema=False)
+async def roads():
+    return FileResponse("roads.json")

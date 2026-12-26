@@ -10,21 +10,21 @@ a{color:inherit;font-weight:600;font-size:14px}h1{font-size:clamp(36px,6vw,64px)
 p{color:#50635d;margin:8px 0 22px}section{background:white;border:1px solid #d9e0da;border-radius:20px;padding:24px;margin-bottom:18px}
 button,input{font:inherit;padding:12px 16px;border:1px solid #ccd5cf;border-radius:10px}input{flex:1;min-width:180px}
 button{cursor:pointer;font-weight:650;background:#173d34;color:white;border:none}button:first-of-type{background:#c4381f}
-button:disabled{opacity:.55;cursor:progress}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:28px 0 0}
+button[hidden]{display:none}button:disabled{opacity:.55;cursor:progress}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:28px 0 0}
 b{font-size:34px;display:block;font-variant-numeric:tabular-nums}small,label{font-size:13px;font-weight:600;color:#566862}
 progress{width:100%;accent-color:#11856a;height:14px}#feed{height:230px;overflow:auto;font:14px/1.8 monospace;white-space:pre-wrap;overflow-wrap:anywhere}
 #feed div{border-bottom:1px solid #eee;padding:6px 0}h2{font-size:19px;letter-spacing:-.5px}#status{color:#12614e;font-weight:600}
 @media(max-width:680px){.stats{grid-template-columns:1fr 1fr}button,input{width:100%}section{padding:18px}}
 </style>
-<main><header><strong><i></i>Tomato Live</strong><nav><a href="/docs">API docs</a><a href="https://github.com/adityaraj2308/tomato-live">Source ↗</a></nav></header>
+<main><header><a href="/"><strong><i></i>Tomato Live</strong></a><nav><a href="/docs">API docs</a><a href="https://github.com/adityaraj2308/tomato-live">Source</a></nav></header>
 <h1>Dispatch lab</h1>
 <p>Follow two deliveries on one route or test 300 orders with 100 moving riders. Every request goes to this server.</p>
-<section><label for="secret">Evaluation webhook key · used only in this tab to sign mock payments</label>
-<div class="row" style="margin-top:10px"><input type="password" autocomplete="off" placeholder="Test key from the brief" id="secret"><button id="pair">Track two orders</button><button id="load">Run 300 orders</button></div>
+<section><div class="row"><button id="pair">Track two orders</button><button id="load">Run 300 orders</button><button id="stop" hidden>Stop run</button></div>
+<details style="margin:18px 0"><summary>Advanced · test the official payment webhook</summary><p>Leave blank for a five-minute practice session, or enter the evaluation key for the official webhook.</p><input id="secret" type="password" placeholder="Optional evaluation key" autocomplete="off"></details>
 <div class="stats"><div><small>Delivered</small><b id="done">0</b></div><div><small>Assigned</small><b id="count">0</b></div><div><small>Peak rider load</small><b id="peak">0</b></div><div><small>Elapsed</small><b id="clock">0s</b></div></div>
 <progress value="0" max="2" id="bar"></progress></section>
 <section><div class="row"><h2>Live activity</h2><span id="status" role="status">Ready</span></div><div id="feed" aria-live="polite">Choose a run to create synthetic actors and orders. Keep this tab open until delivery.</div></section>
-<p>Use a test key only. A run creates real evaluation records. Load results include network time and depend on the browser and hosting plan.</p></main>
+<p>No sign-in required. A run creates real evaluation records. Load results include network time and depend on the browser and hosting plan.</p></main>
 <script>
 const el=id=>document.getElementById(id),wait=ms=>new Promise(r=>setTimeout(r,ms)),bytes=s=>new TextEncoder().encode(s)
 function log(s){
@@ -33,7 +33,7 @@ function log(s){
  el('feed').prepend(line)
 }
 async function run(n){
- if(!el('secret').value)return el('secret').focus()
+ const official=!!el('secret').value
  const small=n===2, start=performance.now(), controller=new AbortController(), signal=controller.signal
  const timer=setInterval(()=>el('clock').textContent=((performance.now()-start)/1000).toFixed(1)+'s',100)
  const kill=setTimeout(()=>controller.abort(),180000)
@@ -54,11 +54,15 @@ async function run(n){
   return res.json()
  }
  try{
- const key=await crypto.subtle.importKey('raw',bytes(el('secret').value),{name:'HMAC',hash:'SHA-256'},false,['sign'])
+ el('stop').hidden=false;el('stop').onclick=()=>controller.abort()
  const health=await (await fetch("/health",{cache:"no-store"})).json()
  const offset=health.unix*1000-Date.now()
  const near={lat:25+Math.random()*3,lng:74+Math.random()*3}
- const {riders,restaurants:[shop],customers:[buyer]}=await api('eval/actors',null,{riders:small?1:100,restaurants:1,customers:1,near,rider_capacity:2})
+ const {riders,restaurants:[shop],customers:[buyer],practice_key}=await api(official?'eval/actors':'lab/start',null,{riders:small?1:100,restaurants:1,customers:1,near,rider_capacity:2})
+ const key=await crypto.subtle.importKey('raw',bytes(official?el('secret').value:practice_key),{name:'HMAC',hash:'SHA-256'},false,['sign'])
+ el('secret').value=''
+ const payment=(...args)=>api(official?'payments/webhook':'lab/payments',official?null:buyer,...args)
+ log(official?'Official webhook mode':'Scoped practice payments')
  log(riders.length+' riders registered with capacity 2')
  const status=(id,a,status)=>api('orders/'+id+'/status',a,{status})
  async function watch(id){
@@ -92,10 +96,10 @@ async function run(n){
   const t=Math.floor((Date.now()+offset)/1000)
   const sig=Array.from(new Uint8Array(await crypto.subtle.sign('HMAC',key,bytes(t+'.'+JSON.stringify(event)))),x=>x.toString(16).padStart(2,'0')).join('')
   const signed={'X-Signature':'t='+t+',v1='+sig}
-  if(small&&i===0)await api('payments/webhook',null,event,{'X-Signature':'t='+t+',v1='+'0'.repeat(64)},401)
-  await api('payments/webhook',null,event,signed)
+  if(small&&i===0)await payment(event,{'X-Signature':'t='+t+',v1='+'0'.repeat(64)},401)
+  await payment(event,signed)
   if(small&&i===0){
-   await api('payments/webhook',null,event,signed,409)
+   await payment(event,signed,409)
    log('Forged signature and replay rejected')
   }
   await status(id,shop,'ACCEPTED');await status(id,shop,'READY')
@@ -151,10 +155,11 @@ async function run(n){
  await Promise.all([Promise.all(Array.from({length:small?2:24},producer)).then(()=>ready=true),...riders.map(ride)])
  await tracked
  if(delivered.size!==n||seen.size!==n||small&&(!routeSeen||locations.size<2))throw Error('Incomplete route or stream')
+ if(!small&&(performance.now()-start)>120000)throw Error('Delivered all orders outside the 120-second target')
  log(n+' delivered · no duplicate assignments · '+peak+' peak load'+(small?' · '+events+' SSE frames':''))
  el('status').textContent='Passed'
  }catch(e){log(e.message);el('status').textContent='Stopped'}
- finally{controller.abort();clearTimeout(kill);clearInterval(timer);el('pair').disabled=el('load').disabled=false}
+ finally{el("stop").hidden=true;controller.abort();clearTimeout(kill);clearInterval(timer);el('pair').disabled=el('load').disabled=false}
 }
 el('pair').onclick=()=>run(2)
 el('load').onclick=()=>run(300)

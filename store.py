@@ -17,6 +17,7 @@ def connect():
 db = connect()
 db.executescript("""
 pragma journal_mode=WAL;
+create table if not exists lab_customers(customer text primary key,expires real);
 create table if not exists sandbox(actor text primary key);
 create table if not exists audit(seq integer primary key,oid text,kind text,at real,rider text);
 create index if not exists by_order on audit(oid,seq);

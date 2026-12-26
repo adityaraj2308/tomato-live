@@ -16,7 +16,7 @@ for name in ("audit", "latency", "failures"):
     tables[name] = tables["payments"].replace("order_id", "oid")
 
 
-def dump(d, key):
+def dump(d, key, capture=None):
     d.execute("begin")
     try:
         rows = {
@@ -25,6 +25,8 @@ def dump(d, key):
         }
     finally:
         d.rollback()
+    if capture is not None:
+        capture.update(rows)
     blob = zlib.compress(json.dumps(rows, separators=(",", ":")).encode(), 3)
     return (
         hmac.digest(key, blob, "sha256").hex() + "." + base64.b64encode(blob).decode()
@@ -61,10 +63,38 @@ class Vault:
         self.stop = threading.Event()
         self.previous = None
         self.last_ok = None
+        self.wake = threading.Event()
+        self.pending = []
+        self.lock = threading.Lock()
+        self.ledger = {}
+        self.receipts = set()
+        self.client = None
+
+    async def confirmed(self):
+        if not self.config:
+            return True
+        import asyncio
+
+        loop = asyncio.get_running_loop()
+        future = loop.create_future()
+        with self.lock:
+            self.pending.append((loop, future))
+        self.wake.set()
+        try:
+            return await asyncio.wait_for(future, 12)
+        except asyncio.TimeoutError:
+            return False
+
+    @staticmethod
+    def resolve(future, ok):
+        if not future.done():
+            future.set_result(ok)
 
     def rpc(self, **args):
-        response = httpx.post(
-            self.url + "/rest/v1/rpc/tomato_checkpoint",
+        response = self.client.post(
+            self.url
+            + "/rest/v1/rpc/"
+            + ("tomato_commit" if "changes" in args else "tomato_checkpoint"),
             headers={"apikey": self.public},
             json=dict(passphrase=self.key, **args),
             timeout=8,
@@ -78,6 +108,7 @@ class Vault:
         self.url, self.public, self.key = self.config.strip().split("|")
         if not self.url.startswith("https://") or len(self.key) < 32:
             raise ValueError("Invalid vault settings")
+        self.client = httpx.Client(timeout=8)
         state = self.rpc()
         self.revision = state["revision"]
         self.previous = state["payload"]
@@ -88,10 +119,19 @@ class Vault:
         self.thread.start()
 
     def flush(self, d):
-        payload = dump(d, self.key.encode())
-        if payload != self.previous:
+        rows = {}
+        payload = dump(d, self.key.encode(), rows)
+        orders = {row[0]: row for row in rows["orders"]}
+        changes = [row for oid, row in orders.items() if self.ledger.get(oid) != row]
+        receipts = [r for r in rows["payments"] if r[0] not in self.receipts]
+        if payload != self.previous or changes or receipts:
             try:
-                result = self.rpc(expected=self.revision, body=payload)
+                result = self.rpc(
+                    expected=self.revision,
+                    body=payload,
+                    changes=changes,
+                    receipts=receipts,
+                )
             except Exception:
                 state = self.rpc()
                 if state["payload"] != payload:
@@ -99,23 +139,38 @@ class Vault:
                 result = state
             self.revision = result["revision"]
             self.previous = payload
+            self.ledger = orders
+            self.receipts.update(r[0] for r in receipts)
         self.status = "connected"
         self.last_ok = time.time()
 
     def loop(self):
         d = connect()
         while True:
-            ending = self.stop.wait(10)
+            self.wake.wait(5)
+            ending = self.stop.is_set()
+            if not ending:
+                time.sleep(0.035)
+            with self.lock:
+                self.wake.clear()
+                batch, self.pending = self.pending, []
+            ok = True
             try:
                 self.flush(d)
             except Exception as e:
+                ok = False
                 self.status = "degraded"
                 logging.error("Checkpoint unavailable (%s)", type(e).__name__)
+            for loop, future in batch:
+                if not loop.is_closed():
+                    loop.call_soon_threadsafe(self.resolve, future, ok)
             if ending:
                 break
         d.close()
+        self.client.close()
 
     def close(self):
         if self.config:
             self.stop.set()
+            self.wake.set()
             self.thread.join(10)

@@ -2,9 +2,11 @@
 
 import asyncio, json, time, hmac, logging, math
 import httpx
+from pathlib import Path
+from bisect import bisect_left
 from store import db, transaction, one, uid
 
-# Positions on a schematic 900 by 500 city map.
+# Project fixed Bengaluru coordinates into a compact 900 by 500 coordinate space.
 shops = [
     ("Olive & Co", 205, 184),
     ("Spice Route", 480, 147),
@@ -25,9 +27,29 @@ def xy(row):
     return [round((row["lng"] - 77.55) * 10000), round((12.99 - row["lat"]) * 10000)]
 
 
+roads = json.loads(Path(__file__).with_name("roads.json").read_text())
+for leg in roads.values():
+    points = leg["points"]
+    lengths = [0]
+    for a, b in zip(points, points[1:]):
+        lengths.append(lengths[-1] + math.dist(a, b))
+    leg["lengths"] = lengths
+
+
+def interpolate(leg, fraction):
+    ls = leg["lengths"]
+    d = ls[-1] * min(1, max(0, fraction))
+    i = min(len(ls) - 1, max(1, bisect_left(ls, d)))
+    a, b = leg["points"][i - 1 : i + 1]
+    t = (d - ls[i - 1]) / max(0.0001, ls[i] - ls[i - 1])
+    return [a[j] + (b[j] - a[j]) * t for j in (0, 1)]
+
+
 class Fleet:
     def __init__(self):
         self.last = 0
+        self.trips = {}
+        self.origin = list(range(12, 18))
         self.task = None
         self.orders = []
         self.people = []
@@ -109,7 +131,7 @@ class Fleet:
                                 delivery_location=point(*drops[i]),
                                 total=180 + i * 45,
                             ),
-                            **{"Idempotency-Key": uid()}
+                            **{"Idempotency-Key": uid()},
                         )
                     )["id"]
                     event = dict(
@@ -124,7 +146,7 @@ class Fleet:
                     await call(
                         "payments/webhook",
                         data=event,
-                        **{"X-Signature": "t=" + t + ",v1=" + sig}
+                        **{"X-Signature": "t=" + t + ",v1=" + sig},
                     )
                     await call(
                         "orders/" + oid + "/status", shop, dict(status="ACCEPTED")
@@ -169,20 +191,39 @@ class Fleet:
                         if job:
                             o, i = job
                             pickup = o["status"] == "READY"
-                            tx, ty = shops[i][1:] if pickup else drops[i]
-                            dx, dy = tx - x, ty - y
-                            size = 12 + index
-                            if dx:
-                                x += min(size, max(-size, dx))
-                            else:
-                                y += min(size, max(-size, dy))
+                            dest = i if pickup else i + 6
+                            start = self.origin[index] if pickup else i
+                            code = f"{start}-{dest}"
+                            key = (o["id"], pickup)
+                            if code not in roads:
+                                code = f"{i+12}-{i}"
+                            leg = roads[code]
+                            # Playback at an accelerated pace, with the road travel time shown as ETA.
+                            duration = max(10, min(55, leg["seconds"] / 9))
+                            fraction = min(1, (time.time() - o["changed"]) / duration)
+                            x, y = interpolate(leg, fraction)
+                            self.trips[o["id"]] = (
+                                code,
+                                fraction,
+                                round(
+                                    (1 - fraction) * leg["seconds"]
+                                    + (
+                                        roads[f"{i}-{i+6}"]["seconds"] + 120
+                                        if pickup
+                                        else 0
+                                    )
+                                ),
+                            )
                         await call(path + "location", r, point(x, y))
-                        if job and (x, y) == (tx, ty):
+                        if job and fraction >= 1:
                             await call(
                                 "orders/" + o["id"] + "/status",
                                 r,
                                 dict(status="PICKED_UP" if pickup else "DELIVERED"),
                             )
+                            if not pickup:
+                                self.origin[index] = dest
+                                self.trips.pop(o["id"], None)
                         for offer in (await call(path + "offers", r))["offers"]:
                             await call(
                                 path + "offers/" + offer["offer_id"] + "/accept", r, {}
@@ -207,6 +248,11 @@ class Fleet:
             latency = one("select seconds from latency where oid=?", oid)
             if latency:
                 latencies.append(latency[0])
+            trip = (
+                self.trips.get(oid)
+                if o["status"] in ("READY", "PICKED_UP") and o["rider_id"]
+                else None
+            )
             orders.append(
                 dict(
                     id=oid,
@@ -214,7 +260,10 @@ class Fleet:
                     start=shops[i][1:],
                     end=drops[i],
                     status=o["status"],
-                    eta=data["eta_seconds"],
+                    eta=trip[2] if trip else data["eta_seconds"],
+                    road=trip[0] if trip else None,
+                    delivery=f"{i}-{i+6}",
+                    progress=trip[1] if trip else 0,
                     total=o["total"],
                     created=o["created"],
                     rider=next(
