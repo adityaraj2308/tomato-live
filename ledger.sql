@@ -20,6 +20,10 @@ declare result jsonb;
 begin
  if body is null or expected is null then raise exception 'Missing revision'; end if;
  -- Authenticate and lock the checkpoint. Every change rolls back on conflict.
+ if left(body,1)='+' then
+   result := public.tomato_checkpoint(passphrase);
+   body := (result->>'payload') || chr(10) || substr(body,2);
+ end if;
  result := public.tomato_checkpoint(passphrase,expected,body);
  insert into tomato_private.orders(id,customer_id,restaurant_id,total,state,paid,rider_id,modified,idempotency_key)
  select x->>0,x->>1,x->>2,(x->>3)::numeric,x->>4,(x->>5)::int=1,x->>6,(x->>10)::double precision,x->>11

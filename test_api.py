@@ -537,6 +537,15 @@ class API(unittest.TestCase):
         assert batch["changes"][0][5] == 1 and batch["receipts"] == [[oid, oid]]
         v.flush(db)
         assert v.rpc.call_count == 1
+        from vault import replay, dump, unpack
+
+        for _ in range(10):
+            self.create()
+        v.flush(db)
+        db.execute("update actors set seen=123")
+        v.flush(db)
+        assert v.rpc.call_args.kwargs["body"].startswith("+")
+        assert replay(b"test", v.previous) == unpack(b"test", dump(db, b"test"))
 
     def test_real_roads(self):
         from showcase import roads, interpolate

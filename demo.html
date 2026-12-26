@@ -152,7 +152,7 @@ async function run(n){
    await wait(small?350:1300)
   }
  }
- await Promise.all([Promise.all(Array.from({length:small?2:24},producer)).then(()=>ready=true),...riders.map(ride)])
+ await Promise.all([Promise.all(Array.from({length:small?2:100},producer)).then(()=>ready=true),...riders.map(ride)])
  await tracked
  if(delivered.size!==n||seen.size!==n||small&&(!routeSeen||locations.size<2))throw Error('Incomplete route or stream')
  if(!small&&(performance.now()-start)>120000)throw Error('Delivered all orders outside the 120-second target')
