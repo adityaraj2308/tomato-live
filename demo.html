@@ -22,7 +22,10 @@ progress{width:100%;accent-color:#11856a;height:14px}#feed{height:230px;overflow
 <section><div class="row"><button id="pair">Track two orders</button><button id="load">Run 300 orders</button><button id="stop" hidden>Stop run</button></div>
 <p><label><input style="width:auto;min-width:0" id="grouped" type="checkbox" checked> Group parallel HTTP calls for the 300-order run</label><br><small>Each operation uses the same API, authentication and database checks. Uncheck for individual requests.</small></p><details style="margin:18px 0"><summary>Advanced · test the official payment webhook</summary><p>Leave blank for a five-minute practice session, or enter the evaluation key for the official webhook.</p><input id="secret" type="password" placeholder="Optional evaluation key" autocomplete="off"></details>
 <div class="stats"><div><small>Delivered</small><b id="done">0</b></div><div><small>Assigned</small><b id="count">0</b></div><div><small>Peak rider load</small><b id="peak">0</b></div><div><small>Elapsed</small><b id="clock">0s</b></div></div>
-<progress value="0" max="2" id="bar"></progress></section>
+<progress value="0" max="2" id="bar" aria-label="Delivered orders"></progress>
+<div id="audit" hidden><h2>Server audit</h2>
+<p id="proof"></p><div class="stats"><div><small>First offer · p95</small><b id="offer95"></b></div><div><small>Acceptance · p95</small><b id="accept95"></b></div><div><small>Conflicts</small><b id="conflicts"></b></div><div><small>Over capacity</small><b id="violations"></b></div></div>
+<p><small>Timing starts at READY. Acceptance includes rider polling and response time. The 95th percentile covers 95% of orders.</small></p><button id="export">Save report as JSON</button></div></section>
 <section><div class="row"><h2>Live activity</h2><span id="status" role="status">Ready</span></div><div id="feed" aria-live="polite">Choose a run to create synthetic actors and orders. Keep this tab open until delivery.</div></section>
 <p>No sign-in required. A run creates real evaluation records. Load results include network time and depend on the browser and hosting plan.</p></main>
 <script>
@@ -39,6 +42,9 @@ async function run(n){
  const kill=setTimeout(()=>controller.abort(),180000)
  el('pair').disabled=el('load').disabled=true
  el('feed').textContent=''
+ el('clock').textContent='0.0s'
+ el('audit').hidden=true
+ el('grouped').disabled=true
  el('bar').max=n
  el('bar').value=0
  for(const id of ['done','peak','count'])el(id).textContent='0'
@@ -49,7 +55,7 @@ async function run(n){
  let queue=[],flushTimer
  function send(path,headers,body){
   const raw=body&&JSON.stringify(body)
-  if(!grouped||path==='eval/actors'||path==='lab/start')return fetch('/api/'+path,{signal,method:body?'POST':'GET',headers,body:raw})
+  if(!grouped||path==='lab/report'||path==='eval/actors'||path==='lab/start')return fetch('/api/'+path,{signal,method:body?'POST':'GET',headers,body:raw})
   return new Promise((resolve,reject)=>{
    queue.push({call:{path,headers,raw},resolve,reject})
    if(queue.length===48)flush()
@@ -151,7 +157,7 @@ async function run(n){
   let step=0
   const ping=()=>api(path+'location',r,{...near,lat:near.lat-.001-i*.0001+Math.sin(step++)*.0002})
   await ping()
-  const pulse=setInterval(()=>{if(!small||!held.size)ping().catch(e=>{if(!signal.aborted){log(e.message);controller.abort()}})},5000)
+  const pulse=setInterval(()=>{if(delivered.size<n&&(!small||!held.size))ping().catch(e=>{if(!signal.aborted){log(e.message);controller.abort()}})},5000)
   signal.addEventListener('abort',()=>clearInterval(pulse),{once:true})
   while(delivered.size<n&&!signal.aborted){
    if((!small||ready)&&seen.size<n){
@@ -200,12 +206,30 @@ async function run(n){
  await Promise.all([Promise.all(Array.from({length:small?2:150},producer)).then(()=>ready=true),...riders.map(ride)])
  await tracked
  if(delivered.size!==n||seen.size!==n||small&&(!routeSeen||locations.size<2))throw Error('Incomplete route or stream')
- el('clock').textContent=((performance.now()-start)/1000).toFixed(1)+'s'
- if(!small&&(performance.now()-start)>=120000)throw Error('Delivered all orders outside the 120-second target')
+ const duration=performance.now()-start
+ clearInterval(timer)
+ el('clock').textContent=(duration/1000).toFixed(1)+'s'
+ const audit=await api('lab/report',buyer)
+ el('proof').textContent=audit.paid+' paid · '+audit.delivered+' delivered · peak load '+audit.peak_load+' · verified from order events'
+ el('offer95').textContent=audit.first_offer_seconds.p95+'s'
+ el('accept95').textContent=audit.assignment_seconds.p95+'s'
+ el('conflicts').textContent=audit.assignment_conflicts
+ el('violations').textContent=audit.capacity_violations
+ el('audit').hidden=false
+ const report={recorded_at:new Date().toISOString(),elapsed_ms:Math.round(duration),riders:riders.length,grouped,official_webhook:official,sse_frames:events,...audit}
+ el('export').onclick=()=>{
+  const a=document.createElement('a')
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}))
+  a.download='tomato-run.json'
+  a.click()
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+ }
+ if(audit.orders!==n||audit.delivered!==n||audit.paid!==n||audit.capacity_violations||audit.assignment_conflicts||audit.peak_load!==peak)throw Error('Server audit did not match the rider checks')
+ if(!small&&duration>=120000)throw Error('Delivered all orders outside the 120-second target')
  log(n+' delivered · no duplicate assignments · '+peak+' peak load'+(small?' · '+events+' SSE frames':''))
  el('status').textContent='Passed'
  }catch(e){log(e.message);el('status').textContent='Stopped'}
- finally{el("stop").hidden=true;controller.abort();clearTimeout(kill);clearInterval(timer);el('pair').disabled=el('load').disabled=false}
+ finally{el("grouped").disabled=false;el("stop").hidden=true;controller.abort();clearTimeout(kill);clearInterval(timer);el('pair').disabled=el('load').disabled=false}
 }
 el('pair').onclick=()=>run(2)
 el('load').onclick=()=>run(300)

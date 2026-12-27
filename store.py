@@ -17,6 +17,7 @@ def connect():
 db = connect()
 db.executescript("""
 pragma journal_mode=WAL;
+create table if not exists pools(actor text primary key,pool text not null);
 create table if not exists lab_customers(customer text primary key,expires real);
 create table if not exists sandbox(actor text primary key);
 create table if not exists audit(seq integer primary key,oid text,kind text,at real,rider text);
@@ -102,9 +103,14 @@ def clear(oid):
 surge_radius = max(radius, float(os.getenv("SURGE_RADIUS_KM", "8")))
 
 
+def pool(d, actor_id):
+    row = one("select pool from pools where actor=?", actor_id, d=d)
+    return row[0] if row else None
+
+
 def pressure(d, now, sandbox=False):
     waiting = one(
-        "select count(*) from jobs j join orders o on j.order_id=o.id where (o.restaurant_id in (select actor from sandbox))=? and not exists(select 1 from offers f where f.order_id=j.order_id and expires>?)",
+        "select count(*) from jobs j join orders o on j.order_id=o.id where (o.restaurant_id in (select actor from sandbox))=? and not exists(select 1 from pools where actor=o.restaurant_id) and not exists(select 1 from offers f where f.order_id=j.order_id and expires>?)",
         int(sandbox),
         now,
         d=d,
@@ -124,13 +130,16 @@ def dispatch(d, oid, now):
         d=d,
     )
     simulated = bool(one("select 1 from sandbox where actor=?", shop["id"], d=d))
+    group = pool(d, shop["id"])
     # Only the threshold matters here. Avoid counting the entire backlog per job.
     surge = one(
         """select 1 from jobs j join orders o on j.order_id=o.id
         where (o.restaurant_id in (select actor from sandbox))=?
+        and (select pool from pools where actor=o.restaurant_id) is ?
         and not exists(select 1 from offers f where f.order_id=j.order_id and expires>?)
         limit 1 offset 4""",
         int(simulated),
+        group,
         now,
         d=d,
     )
@@ -144,10 +153,11 @@ def dispatch(d, oid, now):
         """select a.* from geo g cross join actors a on a.rowid=g.rid
  where g.maxlat>=? and g.minlat<=? and g.maxlng>=? and g.minlng<=? and a.seen>?
  and (a.id in (select actor from sandbox))=?
+ and (select pool from pools where actor=a.id) is ?
  and not exists(select 1 from attempts where order_id=? and rider_id=a.id)
  and (select count(*) from offers where rider_id=a.id and expires>?) +
  (select count(*) from orders where rider_id=a.id and status in ('READY','PICKED_UP')) < a.capacity""",
-        (x - dx, x + dx, y - dy, y + dy, now - 60, int(simulated), oid, now),
+        (x - dx, x + dx, y - dy, y + dy, now - 60, int(simulated), group, oid, now),
     )
     from routing import plan, active
 
@@ -158,6 +168,14 @@ def dispatch(d, oid, now):
         if km > search_radius:
             break
         existing = active(d, r["id"])
+        # Pending offers also reserve capacity. Include the first one in
+        # the detour check even when neither offer has been accepted.
+        if not existing and r["capacity"] > 1:
+            existing = d.execute(
+                """select o.* from offers f join orders o on o.id=f.order_id
+                where f.rider_id=? and f.expires>?""",
+                (r["id"], now),
+            ).fetchall()
         if len(existing) == 1:
             first = existing[0]
             paired = plan(d, r, [first, target])

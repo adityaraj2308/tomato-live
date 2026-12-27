@@ -696,3 +696,173 @@ class API(unittest.TestCase):
             row = db.execute("select * from offers where order_id=?", (oid,)).fetchone()
             assert row["rider_id"] == self.s["id"]
             assert row["expires"] == now + 30
+
+    def test_head_health_and_degradation(self):
+        assert self.c.head("/").status_code == 200
+        assert self.c.head("/health").status_code == 200
+        app.state.vault.status = "degraded"
+        assert self.c.head("/health").status_code == 503
+        assert self.c.get("/health").json()["error"]["code"] == 503
+
+    def test_stale_instance_no_mutation(self):
+        app.state.vault.stale.set()
+        assert self.create().status_code == 503
+        assert db.execute("select count(*) from orders").fetchone()[0] == 0
+
+    def test_revision_conflict_vs_transient_outage(self):
+        from vault import Vault
+        from unittest.mock import Mock
+
+        for revision in (0, 1):
+            v = Vault()
+            v.key = "test"
+            v.rpc = Mock(
+                side_effect=[
+                    TimeoutError(),
+                    {"revision": revision, "payload": "different"},
+                ]
+            )
+            with self.assertRaises(TimeoutError):
+                v.flush(db)
+            assert v.stale.is_set() == bool(revision)
+            assert v.previous is None
+
+    def test_legacy_checkpoint_before_pools(self):
+        from vault import dump, pack, unpack, replay
+
+        old = unpack(b"test", dump(db, b"test"))
+        del old["pools"]
+        data = replay(b"test", pack(b"test", old))
+        assert data["pools"] == [] and data["actors"] == old["actors"]
+
+    def test_lab_pool_isolation(self):
+        g = self.c.post(
+            "/api/lab/start",
+            json=dict(
+                near=point, riders=1, restaurants=1, customers=1, rider_capacity=2
+            ),
+        ).json()
+        rider = g["riders"][0]
+        self.ping(rider, 12)
+        self.ping(self.r, 12.005)
+        oid = self.ready("regular")
+        assert self.offer(self.r)["order_id"] == oid
+        assert (
+            self.c.post(
+                "/api/orders",
+                headers={**headers(g["customers"][0]), "Idempotency-Key": "x"},
+                json=dict(restaurant_id=self.shop["id"], total=100),
+            ).status_code
+            == 403
+        )
+
+    def test_server_run_audit(self):
+        for i in range(2):
+            oid = self.ready(str(i))
+            assert self.accept(self.r, self.offer(self.r)) == 200
+            assert self.status(oid, "PICKED_UP", self.r) == 200
+            assert self.status(oid, "DELIVERED", self.r) == 200
+
+        def report(actor):
+            return self.c.get("/api/lab/report", headers=headers(actor))
+
+        r = report(self.b).json()
+        assert r["paid"] == r["delivered"] == r["orders"] == 2
+        assert (
+            r["peak_load"] == 1
+            and r["capacity_violations"] == r["assignment_conflicts"] == 0
+        )
+        assert r["first_offer_seconds"]["p95"] <= r["assignment_seconds"]["p95"]
+        assert report(self.other).json()["orders"] == 0
+        assert report(self.r).status_code == 403
+
+    def test_decimal_receipt(self):
+        b = dict(restaurant_id=self.shop["id"], items=[dict(price=2.675)])
+        r = self.c.post(
+            "/api/orders",
+            headers={**headers(self.b), "Idempotency-Key": "money"},
+            json=b,
+        ).json()
+        assert r["total"] == 2.68
+        assert self.pay(r["id"], amount=2.68) == 200
+
+    def test_delay_facts_from_audit(self):
+        oid = self.ready("audit")
+        self.offer(self.r)
+        q = self.c.post(
+            "/api/support/ask",
+            headers=headers(self.b),
+            json={"order_id": oid, "question": "What's taking so long?"},
+        ).json()
+        assert q["intent"] == "delay" and "get_history" in q["tool_calls"]
+        assert q["evidence"]["offers_since_queue"] == 1
+        assert "preparation" in q["evidence"]["completed_intervals_seconds"]
+
+    def test_repoll_does_not_write_checkpoint(self):
+        from vault import Vault
+        from unittest.mock import Mock
+
+        db.execute("update actors set seen=0")
+        oid = self.ready("idle")
+        v = Vault()
+        v.key = "test"
+        v.rpc = Mock(return_value={"revision": 1})
+        v.flush(db)
+        db.execute("update jobs set due=? where order_id=?", (time.time() + 100, oid))
+        v.flush(db)
+        assert v.rpc.call_count == 1
+
+    def test_two_pending_offers_apply_detour_limit(self):
+        db.execute("update actors set capacity=2 where id=?", (self.r["id"],))
+        oid = self.ready("first")
+        assert self.offer(self.r)["order_id"] == oid
+        db.execute("update orders set lat=13 where id=?", (oid,))
+        second = self.c.post(
+            "/api/orders",
+            headers={**headers(self.b), "Idempotency-Key": "far"},
+            json=dict(
+                total=10,
+                restaurant_id=self.shop["id"],
+                delivery_location=dict(lat=11, lng=77),
+            ),
+        ).json()["id"]
+        assert (
+            self.pay(second)
+            == self.status(second, "ACCEPTED")
+            == self.status(second, "READY")
+            == 200
+        )
+        assert self.offer(self.s)["order_id"] == second
+
+    def test_idle_probe_and_write_fencing(self):
+        from vault import Vault
+        from unittest.mock import Mock
+
+        v = Vault()
+        v.key = "test"
+        v.config = "enabled"
+        v.rpc = Mock(return_value={"revision": 1})
+        v.flush(db)
+        v.last_remote = time.monotonic() - 61
+        v.flush(db)
+        v.rpc.assert_called_with(probe=True)
+        v.last_remote = time.monotonic() - 61
+        v.rpc.return_value = {"revision": 2}
+        with self.assertRaises(RuntimeError):
+            v.flush(db)
+        assert v.stale.is_set()
+
+    def test_server_drains_fenced_writer(self):
+        from serve import serve
+
+        class Server:
+            should_exit = False
+            started = True
+
+            async def serve(self):
+                while not self.should_exit:
+                    await asyncio.sleep(0.01)
+
+        app.state.vault.stale.set()
+        with self.assertLogs(level="ERROR"):
+            assert asyncio.run(asyncio.wait_for(serve(app, Server()), timeout=2))

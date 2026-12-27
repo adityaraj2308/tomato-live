@@ -6,6 +6,7 @@ from store import db, connect, transaction
 
 # Exclude the public showcase. Rebuild the spatial index from the restored actors.
 tables = {
+    "pools": "1",
     "actors": "id not in (select actor from sandbox)",
     "orders": "restaurant_id not in (select actor from sandbox)",
     "payments": "exists(select 1 from orders o where o.id=order_id and o.restaurant_id not in (select actor from sandbox))",
@@ -55,6 +56,7 @@ def indexed(rows):
 def replay(key, payload):
     base, *updates = payload.split("\n")
     data = indexed(unpack(key, base))
+    data.setdefault("pools", {})  # Pre-isolation checkpoints
     previous = base
     for update in updates:
         patch = unpack(key, update)
@@ -86,7 +88,9 @@ def restore(d, key, payload):
         )
 
 
-tracked = dict(actors="id", orders="id", payments="id", audit="seq", latency="oid")
+tracked = dict(
+    pools="actor", actors="id", orders="id", payments="id", audit="seq", latency="oid"
+)
 
 
 class Vault:
@@ -95,8 +99,10 @@ class Vault:
         self.status = "local"
         self.revision = 0
         self.stop = threading.Event()
+        self.stale = threading.Event()
         self.previous = None
         self.last_ok = None
+        self.last_remote = 0.0
         self.wake = threading.Event()
         self.pending = []
         self.lock = threading.Lock()
@@ -104,6 +110,8 @@ class Vault:
         self.client = None
 
     async def confirmed(self):
+        if self.stale.is_set():
+            return False
         if not self.config:
             return True
         import asyncio
@@ -123,11 +131,15 @@ class Vault:
         if not future.done():
             future.set_result(ok)
 
-    def rpc(self, **args):
+    def rpc(self, probe=False, **args):
         response = self.client.post(
             self.url
             + "/rest/v1/rpc/"
-            + ("tomato_commit" if "changes" in args else "tomato_checkpoint"),
+            + (
+                "tomato_revision"
+                if probe
+                else "tomato_commit" if "changes" in args else "tomato_checkpoint"
+            ),
             headers={"apikey": self.public},
             json=dict(passphrase=self.key, **args),
             timeout=8,
@@ -143,10 +155,13 @@ class Vault:
             raise ValueError("Invalid vault settings")
         self.client = httpx.Client(timeout=8)
         state = self.rpc()
+        self.last_remote = time.monotonic()
         self.revision = state["revision"]
         self.previous = state["payload"]
         if self.previous:
             restore(db, self.key.encode(), self.previous)
+            self.watch(db)
+            self.baseline = indexed(replay(self.key.encode(), self.previous))
         self.status = "connected"
         self.thread = threading.Thread(target=self.loop, daemon=True)
         self.thread.start()
@@ -172,6 +187,14 @@ class Vault:
             rows = {}
             removed = {}
             for t, condition in tables.items():
+                if t == "jobs":
+                    # An empty poll only moves the next wake-up. Restore such
+                    # jobs immediately, preserving real deadlines and backoff.
+                    rows[t] = [list(r) for r in d.execute(f"""select order_id,
+                      case when exists(select 1 from offers f where f.order_id=jobs.order_id)
+                      or exists(select 1 from failures f where f.oid=jobs.order_id)
+                      then due else 0 end from jobs where {condition}""")]
+                    continue
                 if full or t not in tracked:
                     values = d.execute(f"select * from {t} where {condition}")
                     rows[t] = [list(r) for r in values]
@@ -215,7 +238,7 @@ class Vault:
             updates = [r for i, r in new.items() if old.get(i) != r]
             if gone or updates:
                 delta[t] = [list(gone), updates]
-        if delta or self.baseline is None:
+        if delta or full:
             key = self.key.encode()
             if full:
                 payload = wire = pack(
@@ -242,8 +265,11 @@ class Vault:
             except Exception:
                 state = self.rpc()
                 if state["payload"] != payload:
+                    if state["revision"] > self.revision:
+                        self.stale.set()
                     raise
                 result = state
+            self.last_remote = time.monotonic()
             self.revision = result["revision"]
             self.previous = payload
             if full:
@@ -253,6 +279,13 @@ class Vault:
                     for ident in gone:
                         self.baseline[t].pop(ident, None)
                     self.baseline[t].update(changed[t])
+        elif self.config and time.monotonic() - self.last_remote >= 60:
+            remote = self.rpc(probe=True)["revision"]
+            if remote != self.revision:
+                if remote > self.revision:
+                    self.stale.set()
+                raise RuntimeError("Remote revision mismatch")
+            self.last_remote = time.monotonic()
         if seq is not None:
             d.execute("delete from dirty where seq<=?", (seq,))
         self.status = "connected"
@@ -270,7 +303,11 @@ class Vault:
                 batch, self.pending = self.pending, []
             ok = True
             try:
-                self.flush(d)
+                if self.stale.is_set():
+                    self.status = "degraded"
+                    ok = False
+                else:
+                    self.flush(d)
             except Exception as e:
                 ok = False
                 self.status = "degraded"

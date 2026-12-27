@@ -3,7 +3,7 @@ from showcase import fleet
 from routing import active, route
 from stream import frames, notify, record
 from guard import Guard
-from store import pressure
+from store import pressure, pool
 from support import classify_delay
 from fastapi.responses import FileResponse
 import asyncio, os, json, time, threading, hmac, hashlib, jwt
@@ -48,7 +48,7 @@ async def lifespan(app):
 
 app = FastAPI(
     title="Tomato Live",
-    version="4.0",
+    version="4.1",
     description="Live order dispatch  |  [Run the interactive delivery demo](/demo)  |  [Walkthrough](https://github.com/adityaraj2308/tomato-live#readme)",
     lifespan=lifespan,
 )
@@ -125,6 +125,7 @@ class Seed(BaseModel):
     rider_capacity: int = Field(default=2, ge=1, le=10)
 
 
+@app.head("/", include_in_schema=False)
 @app.get("/", include_in_schema=False)
 async def root():
     return FileResponse("index.html")
@@ -189,9 +190,18 @@ async def ops(u: User):
     )
 
 
+@app.head("/health", include_in_schema=False)
 @app.get("/health")
 async def health():
     check(app.state.worker.is_alive(), "Worker unavailable", 503)
+    v = app.state.vault
+    check(v.status != "degraded" and not v.stale.is_set(), "Storage unavailable", 503)
+    if v.config:
+        check(
+            v.thread.is_alive() and (v.last_ok is None or time.time() - v.last_ok < 45),
+            "Checkpoint worker unavailable",
+            503,
+        )
     return {
         "ok": bool(one("select 1")),
         "unix": int(time.time()),
@@ -294,7 +304,51 @@ class Create(BaseModel):
     )
 
 
-@app.post("/api/orders", status_code=201)
+class RiderPosition(Point):
+    seen: float
+
+
+class OrderView(BaseModel):
+    id: str
+    total: float
+    status: Literal[
+        "PLACED", "ACCEPTED", "READY", "PICKED_UP", "DELIVERED", "CANCELLED"
+    ]
+    restaurant_id: str
+    customer_id: str
+    rider_id: str | None
+    location: RiderPosition | None
+    paid: bool
+    eta_seconds: int | None = Field(
+        description="Seconds to dropoff, or null without fresh location data."
+    )
+    batched: bool = False
+
+
+class OfferView(BaseModel):
+    offer_id: str
+    order_id: str
+
+
+class OffersView(BaseModel):
+    offers: list[OfferView]
+
+
+class SupportView(BaseModel):
+    answer: str
+    intent: str
+    delay_reason: str
+    order: OrderView
+    tool_calls: list[str]
+    evidence: dict
+
+
+@app.post(
+    "/api/orders",
+    status_code=201,
+    response_model=OrderView,
+    response_model_exclude_unset=True,
+)
 async def create(
     b: Create,
     u: User,
@@ -309,7 +363,18 @@ async def create(
         == bool(one("select 1 from sandbox where actor=?", u["sub"]))
     )
     check(shop and shop["role"] == "restaurant", "Unknown restaurant", 404)
-    total = round(sum(i.quantity * i.price for i in b.items), 2) if b.items else b.total
+    check(pool(db, b.restaurant_id) == pool(db, u["sub"]))
+    from decimal import Decimal, ROUND_HALF_UP
+
+    total = (
+        float(
+            sum(i.quantity * Decimal(str(i.price)) for i in b.items).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+        )
+        if b.items
+        else b.total
+    )
     check(
         total and total <= 1e9 and (b.total is None or b.total == total),
         "Provide a positive matching total",
@@ -346,7 +411,9 @@ async def create(
     return snapshot(order(id, u))
 
 
-@app.get("/api/orders/{id}")
+@app.get(
+    "/api/orders/{id}", response_model=OrderView, response_model_exclude_unset=True
+)
 async def get(id: str, u: User):
     return snapshot(order(id, u))
 
@@ -357,7 +424,7 @@ class Payment(BaseModel):
 
 
 class Event(BaseModel):
-    id: str = Field(min_length=1)
+    id: str = Field(min_length=1, max_length=200, pattern=r"\S")
     type: Literal["payment.succeeded"]
     data: Payment
 
@@ -430,7 +497,11 @@ class Change(BaseModel):
     status: Literal["ACCEPTED", "READY", "PICKED_UP", "DELIVERED", "CANCELLED"]
 
 
-@app.post("/api/orders/{id}/status")
+@app.post(
+    "/api/orders/{id}/status",
+    response_model=OrderView,
+    response_model_exclude_unset=True,
+)
 async def change(id: str, b: Change, u: User):
     with transaction():
         o = order(id, u)
@@ -467,7 +538,11 @@ async def change(id: str, b: Change, u: User):
     return snapshot(order(id, u))
 
 
-@app.get("/api/riders/{id}/offers")
+@app.get(
+    "/api/riders/{id}/offers",
+    response_model=OffersView,
+    response_model_exclude_unset=True,
+)
 async def offers(id: str, u: User):
     check(u["role"] == "rider" and id == u["sub"])
     return {
@@ -481,7 +556,11 @@ async def offers(id: str, u: User):
     }
 
 
-@app.post("/api/riders/{id}/offers/{offerId}/accept")
+@app.post(
+    "/api/riders/{id}/offers/{offerId}/accept",
+    response_model=OrderView,
+    response_model_exclude_unset=True,
+)
 async def accept(id: str, offerId: str, u: User):
     check(u["role"] == "rider" and id == u["sub"])
     with transaction():
@@ -536,13 +615,16 @@ class Ask(BaseModel):
     tool: Literal["timeline", "payment", "track", "delay"] | None = None
     order_id: str
     question: str = Field(
+        pattern=r"\S",
         min_length=1,
         max_length=500,
         validation_alias=AliasChoices("question", "message"),
     )
 
 
-@app.post("/api/support/ask")
+@app.post(
+    "/api/support/ask", response_model=SupportView, response_model_exclude_unset=True
+)
 async def ask(b: Ask, u: User):
     check(u["role"] in ("customer", "admin"))
 
@@ -560,6 +642,11 @@ async def ask(b: Ask, u: User):
     result = answer(
         b.question, lambda: order(b.order_id, u), snapshot, dispatch_facts, b.tool
     )
+    if result["intent"] == "delay":
+        events = (await history(b.order_id, u))["events"]
+        from support import explain_wait
+
+        explain_wait(result, events)
     if result["intent"] == "timeline":
         events = (await history(b.order_id, u))["events"]
         result["tool_calls"].append("get_history")
@@ -570,6 +657,7 @@ async def ask(b: Ask, u: User):
     elif result["intent"] == "payment":
         paid = one("select 1 from payments where order_id=?", b.order_id)
         result["tool_calls"].append("check_payment")
+        result["evidence"]["paid"] = bool(paid)
         result["answer"] = (
             "Order "
             + b.order_id
@@ -655,9 +743,18 @@ async def lab_start(request: Request, s: Seed):
     limit(("lab", request.client.host if request.client else "local"), 6)
     group = await seed(s, request)
     buyer = group["customers"][0]
-    db.execute(
-        "insert into lab_customers values(?,?)", (buyer["id"], time.time() + 300)
-    )
+    with transaction():
+        db.executemany(
+            "insert into pools values(?,?)",
+            [
+                (actor["id"], buyer["id"])
+                for members in group.values()
+                for actor in members
+            ],
+        )
+        db.execute(
+            "insert into lab_customers values(?,?)", (buyer["id"], time.time() + 300)
+        )
     group["practice_key"] = practice_key(buyer["id"])
     return group
 
@@ -724,3 +821,54 @@ async def lab_batch(
             return {"status": result.status_code, "body": result.json()}
 
         return await asyncio.gather(*(invoke(c) for c in calls))
+
+
+@app.get("/api/lab/report", tags=["Dispatch"])
+async def run_report(u: User):
+    """Audit one customer's last 300 orders. Does not return actor identifiers."""
+    check(os.getenv("ENABLE_EVAL", "").lower() in ("1", "true"), "Disabled", 404)
+    check(u["role"] == "customer")
+    events = db.execute(
+        """with sample as (
+      select id from orders where customer_id=? order by created desc limit 300
+    ) select a.oid,a.kind,a.at,a.rider,r.capacity from sample
+      join audit a on a.oid=sample.id left join actors r on r.id=a.rider
+      order by a.seq""",
+        (u["sub"],),
+    )
+    stages = {}
+    held = {}
+    loads = {}
+    peak = conflicts = overloads = 0
+    for oid, kind, at, rider, capacity in events:
+        stages.setdefault(oid, {}).setdefault(kind, at)
+        if kind == "ASSIGNED":
+            if oid in held:
+                conflicts += 1
+            held[oid] = rider
+            loads[rider] = loads.get(rider, 0) + 1
+            peak = max(peak, loads[rider])
+            if loads[rider] > capacity:
+                overloads += 1
+        elif kind in {"REQUEUED", "DELIVERED", "CANCELLED"} and oid in held:
+            loads[held.pop(oid)] -= 1
+
+    def duration(kind):
+        return percentiles(
+            [
+                max(0, s[kind] - s["READY"])
+                for s in stages.values()
+                if kind in s and "READY" in s
+            ]
+        )
+
+    return dict(
+        orders=len(stages),
+        paid=sum("PAID" in s for s in stages.values()),
+        delivered=sum("DELIVERED" in s for s in stages.values()),
+        peak_load=peak,
+        assignment_conflicts=conflicts,
+        capacity_violations=overloads,
+        first_offer_seconds=duration("OFFERED"),
+        assignment_seconds=duration("ASSIGNED"),
+    )

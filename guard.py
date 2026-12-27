@@ -14,6 +14,13 @@ class Guard:
         start = time.monotonic()
         rid = uuid.uuid4().hex
 
+        vault = getattr(scope["app"].state, "vault", None)
+        if vault and vault.stale.is_set() and scope["path"].startswith("/api/"):
+            return await JSONResponse(
+                {"error": {"code": 503, "message": "Refreshing order state"}},
+                status_code=503,
+                headers={"Retry-After": "5"},
+            )(scope, receive, send)
         rejected = False
 
         async def respond(message):
@@ -22,7 +29,9 @@ class Guard:
                 return
             if message["type"] == "http.response.start":
                 path = scope["path"]
-                critical = path.startswith("/api/orders") or path.endswith(
+                critical = path.startswith(
+                    ("/api/orders", "/api/admin/retry/")
+                ) or path.endswith(
                     (
                         "/accept",
                         "/webhook",

@@ -1,4 +1,14 @@
-# Verification report · 25 December 2026
+# Verification by release
+
+## Release 4.1
+
+Run the dispatch lab for current server timings. Each fresh customer has a separate event report, downloadable after delivery. The 120-second test includes browser and service latency from bootstrap through delivery. The [test log](tests.log) and [in-process load result](benchmark.log) are local checks. GitHub Actions reruns tests, the benchmark and the container build.
+
+## Release 045bc33
+
+On the warm public deployment, two individual HTTP runs completed in 59.0 and 67.1 seconds. The grouped HTTP run took 57.8 seconds. Each used 300 orders, 100 riders and scoped practice payments. The browser observed zero duplicate assignments and peak capacity two. PostgreSQL recorded 300 distinct paid, delivered orders per run. These observations predate the 4.1 changes and do not predict a cold start.
+
+## Historical verification report · 25 December 2026
 
 Release [5fe8135](https://github.com/adityaraj2308/tomato-live/commit/5fe8135eed8f096d830c52052ef2f78390fbd61b) on a free Render Docker instance. Observations below come from the project's own simulator. They are not competition scores.
 

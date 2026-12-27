@@ -22,6 +22,21 @@ def intent(q):
         return "timeline"
     if terms & {"pay", "payment", "paid", "charged", "transaction"}:
         return "payment"
+    if terms & {
+        "late",
+        "delay",
+        "delayed",
+        "overdue",
+        "slow",
+        "stuck",
+        "waiting",
+        "forever",
+        "taking",
+        "long",
+        "hold",
+        "slower",
+    }:
+        return "delay"
     tokens = [w for w in words(q) if w in vocab]
     return max(
         counts,
@@ -58,6 +73,8 @@ def answer(q, get_order, get_tracking, dispatch_facts, tool=None):
     reason, detail = classify_delay(o, data)
     tools = ["get_order", "get_tracking", "classify_delay"]
     facts = {"stage_seconds": max(0, int(time.time() - o["changed"]))}
+    if route == "delay":
+        tools.append("get_history")
     if reason == "DISPATCH":
         tools.append("dispatch_facts")
         facts.update(dispatch_facts(o["id"]))
@@ -89,3 +106,44 @@ def answer(q, get_order, get_tracking, dispatch_facts, tool=None):
         tool_calls=tools,
         evidence=facts,
     )
+
+
+def explain_wait(result, events):
+    """Derive elapsed intervals from actual audit events, including redispatch."""
+    now = time.time()
+    marks = {}
+    for row in events:
+        marks.setdefault(row["kind"], row["at"])
+    spans = {}
+    for name, start, end in (
+        ("payment", "PLACED", "PAID"),
+        ("restaurant", "PAID", "ACCEPTED"),
+        ("preparation", "ACCEPTED", "READY"),
+        ("first_assignment", "READY", "ASSIGNED"),
+        ("pickup", "ASSIGNED", "PICKED_UP"),
+        ("delivery", "PICKED_UP", "DELIVERED"),
+    ):
+        if start in marks and end in marks:
+            spans[name] = max(0, int(marks[end] - marks[start]))
+    if "READY" in marks:
+        last_reset = max(e["at"] for e in events if e["kind"] in ("READY", "REQUEUED"))
+        offered = [
+            e for e in events if e["kind"] == "OFFERED" and e["at"] >= last_reset
+        ]
+        result["evidence"]["offers_since_queue"] = len(offered)
+        if result["delay_reason"] == "DISPATCH":
+            seconds = max(0, int(now - last_reset))
+            result["evidence"]["queue_seconds"] = seconds
+            result[
+                "answer"
+            ] += f" Waiting for assignment for {seconds}s, with {len(offered)} offers since entering this queue."
+    result["evidence"]["completed_intervals_seconds"] = spans
+    if spans and max(spans.values()) >= 60:
+        longest = max(spans, key=spans.get)
+        label = {
+            "first_assignment": "initial rider search",
+            "restaurant": "restaurant confirmation",
+        }.get(longest, longest)
+        result[
+            "answer"
+        ] += f" The longest completed step was {label} ({spans[longest]//60} min)."

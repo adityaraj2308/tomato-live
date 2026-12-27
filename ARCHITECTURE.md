@@ -65,3 +65,9 @@ With TOMATO_VAULT enabled, the request middleware waits for confirmation of crit
 ### Incremental recovery writes
 
 SQLite triggers record changed keys for actors, orders, payments, audit and latency inside the writer transaction. The checkpoint thread reads through a sequence number from a consistent snapshot, compares the small live queue tables and signs the changes. It clears journal entries only through the captured number after confirmation. Concurrent writes remain for the next flush. Full compaction retains the existing signed restore format. The browser can group requests into an HTTP envelope. Each operation runs independently through the FastAPI middleware and endpoints and waits for its usual confirmation.
+
+## Deployment handover and monitoring
+
+Only one process serves operational writes. Each remote commit compares the expected revision. An ambiguous response is reconciled against the signed payload. A higher conflicting revision fences the stale process, returns 503 for API traffic and triggers a graceful drain. On Render, serve.py starts a fresh interpreter with a separate ephemeral database and restores the winning checkpoint. A transient outage alone never triggers that replacement. A read-only revision probe runs after a minute without a remote write. Empty dispatch retries restore as immediately eligible jobs, while offer deadlines and error backoff remain durable.
+
+Practice actors share a pool only within their run. Both spatial candidates and surge counts are scoped by pool. The public showcase remains isolated. A pending first offer is included in the eight-minute detour check for a second order. Customer reports use audit sequence rather than wall-clock ordering to calculate simultaneous loads, and use event timestamps for READY-to-offer and READY-to-accept intervals.

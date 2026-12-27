@@ -8,13 +8,19 @@ test_capacity_database_guard (test_api.API.test_capacity_database_guard) ... ok
 test_competing_offers_at_capacity (test_api.API.test_competing_offers_at_capacity) ... ok
 test_dashboard_enabled (test_api.API.test_dashboard_enabled) ... ok
 test_dead_letter_retry (test_api.API.test_dead_letter_retry) ... ok
+test_decimal_receipt (test_api.API.test_decimal_receipt) ... ok
+test_delay_facts_from_audit (test_api.API.test_delay_facts_from_audit) ... ok
 test_duplicate_payment_parallel (test_api.API.test_duplicate_payment_parallel) ... ok
 test_grouped_calls_enforce_roles_and_limits (test_api.API.test_grouped_calls_enforce_roles_and_limits) ... ok
 test_grouped_creation_and_webhook (test_api.API.test_grouped_creation_and_webhook) ... ok
+test_head_health_and_degradation (test_api.API.test_head_health_and_degradation) ... ok
+test_idle_probe_and_write_fencing (test_api.API.test_idle_probe_and_write_fencing) ... ok
 test_incremental_writes_during_confirmation (test_api.API.test_incremental_writes_during_confirmation) ... ok
 test_keyless_practice_scope (test_api.API.test_keyless_practice_scope) ... ok
+test_lab_pool_isolation (test_api.API.test_lab_pool_isolation) ... ok
 test_last_event_id (test_api.API.test_last_event_id) ... ok
 test_ledger_atomic_request (test_api.API.test_ledger_atomic_request) ... ok
+test_legacy_checkpoint_before_pools (test_api.API.test_legacy_checkpoint_before_pools) ... ok
 test_no_empty_key (test_api.API.test_no_empty_key) ... ok
 test_offer_ttl_and_rider_boundary (test_api.API.test_offer_ttl_and_rider_boundary) ... ok
 test_offline_support_tracking (test_api.API.test_offline_support_tracking) ... ok
@@ -28,22 +34,28 @@ test_race (test_api.API.test_race) ... ok
 test_real_roads (test_api.API.test_real_roads) ... ok
 test_recovery_after_pickup (test_api.API.test_recovery_after_pickup) ... ok
 test_recovery_before_pickup (test_api.API.test_recovery_before_pickup) ... ok
+test_repoll_does_not_write_checkpoint (test_api.API.test_repoll_does_not_write_checkpoint) ... ok
+test_revision_conflict_vs_transient_outage (test_api.API.test_revision_conflict_vs_transient_outage) ... ok
 test_route_batch_and_privacy (test_api.API.test_route_batch_and_privacy) ... ok
 test_sandbox_dispatch_isolation (test_api.API.test_sandbox_dispatch_isolation) ... ok
 test_sandbox_support_privacy (test_api.API.test_sandbox_support_privacy) ... ok
 test_security_headers (test_api.API.test_security_headers) ... ok
+test_server_drains_fenced_writer (test_api.API.test_server_drains_fenced_writer) ... ok
+test_server_run_audit (test_api.API.test_server_run_audit) ... ok
+test_stale_instance_no_mutation (test_api.API.test_stale_instance_no_mutation) ... ok
 test_storage_failure_is_not_success (test_api.API.test_storage_failure_is_not_success) ... ok
 test_stream_push_and_cleanup (test_api.API.test_stream_push_and_cleanup) ... ok
 test_support_dispatch_evidence (test_api.API.test_support_dispatch_evidence) ... ok
 test_support_history_and_receipt (test_api.API.test_support_history_and_receipt) ... ok
 test_surge_and_admin (test_api.API.test_surge_and_admin) ... ok
 test_timeout (test_api.API.test_timeout) ... ok
+test_two_pending_offers_apply_detour_limit (test_api.API.test_two_pending_offers_apply_detour_limit) ... ok
 test_unknown_order (test_api.API.test_unknown_order) ... ok
 test_validation_and_rate_limit (test_api.API.test_validation_and_rate_limit) ... ok
 test_vault_integrity (test_api.API.test_vault_integrity) ... ok
 test_vault_restore (test_api.API.test_vault_restore) ... ok
 
 ----------------------------------------------------------------------
-Ran 44 tests in 3.974s
+Ran 56 tests in 4.886s
 
 OK
